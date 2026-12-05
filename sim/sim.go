@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"math"
@@ -158,6 +159,8 @@ type Status = string
 func (s *Sim) PushTx(sb chia.SpendBundle) (Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// the simulator keeps its own copy, which the caller cannot change
+	sb = cloneBundle(sb)
 	id := sb.ID()
 	if slices.ContainsFunc(s.mempool, func(it *item) bool { return it.id == id }) {
 		return rpc.StatusSuccess, nil
@@ -362,7 +365,7 @@ func (s *Sim) farm(seconds uint64) Block {
 		cost += it.cost()
 		fees += it.fee
 		included[it] = true
-		b.Bundles = append(b.Bundles, it.bundle)
+		b.Bundles = append(b.Bundles, cloneBundle(it.bundle))
 		for _, sp := range it.conds.Spends {
 			for _, nc := range sp.CreateCoin {
 				c := chia.Coin{ParentCoinInfo: sp.CoinID, PuzzleHash: nc.PuzzleHash, Amount: nc.Amount}
@@ -407,7 +410,7 @@ func (s *Sim) Mempool() []chia.SpendBundle {
 	defer s.mu.Unlock()
 	r := make([]chia.SpendBundle, len(s.mempool))
 	for i, it := range s.mempool {
-		r[i] = it.bundle
+		r[i] = cloneBundle(it.bundle)
 	}
 	return r
 }
@@ -418,7 +421,7 @@ func (s *Sim) Pending() []chia.SpendBundle {
 	defer s.mu.Unlock()
 	r := make([]chia.SpendBundle, len(s.pending))
 	for i, it := range s.pending {
-		r[i] = it.bundle
+		r[i] = cloneBundle(it.bundle)
 	}
 	return r
 }
@@ -485,7 +488,21 @@ func (s *Sim) PuzzleAndSolution(id chia.Bytes32) (chia.CoinSpend, bool) {
 	if !ok || r.spend == nil {
 		return chia.CoinSpend{}, false
 	}
-	return *r.spend, true
+	return cloneSpend(*r.spend), true
+}
+
+// cloneBundle is a copy of sb that shares no memory with it, so that the
+// simulator's bundles and those it returns can each change alone.
+func cloneBundle(sb chia.SpendBundle) chia.SpendBundle {
+	spends := make([]chia.CoinSpend, len(sb.CoinSpends))
+	for i, cs := range sb.CoinSpends {
+		spends[i] = cloneSpend(cs)
+	}
+	return chia.SpendBundle{CoinSpends: spends, AggregatedSignature: sb.AggregatedSignature}
+}
+
+func cloneSpend(cs chia.CoinSpend) chia.CoinSpend {
+	return chia.CoinSpend{Coin: cs.Coin, PuzzleReveal: bytes.Clone(cs.PuzzleReveal), Solution: bytes.Clone(cs.Solution)}
 }
 
 // canonical reports whether a serialized program encodes every atom's
