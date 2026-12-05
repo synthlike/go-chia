@@ -20,7 +20,7 @@ REPO = sys.argv[2]
 from chia.types.blockchain_format.program import Program  # noqa: E402
 from chia_rs import Coin  # noqa: E402
 from chia_rs.sized_bytes import bytes32  # noqa: E402
-from chia_rs.sized_ints import uint64  # noqa: E402
+from chia_rs.sized_ints import uint32, uint64  # noqa: E402
 
 rng = random.Random(7)
 
@@ -42,6 +42,14 @@ def write(rel: str, data: object) -> None:
     with open(path, "w") as f:
         json.dump(data, f, indent=1)
         f.write("\n")
+
+
+def write_gz(rel: str, data: object) -> None:
+    """write, compressed, without a timestamp so the file is reproducible."""
+    path = os.path.join(REPO, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as fh:
+        fh.write(json.dumps(data).encode())
 
 
 def chia_vectors() -> None:
@@ -360,6 +368,62 @@ def sim_codes() -> None:
     subprocess.run(["gofmt", "-w", path], check=True)
 
 
+def sim_timelock_vectors() -> None:
+    """Bundles of time lock conditions, coin records for their coins and a
+    peak, with chia_rs's check_time_locks verdict."""
+    from chia_rs import (CoinRecord, CoinSpend, G2Element, MEMPOOL_MODE, SpendBundle, check_time_locks,
+                         get_flags_for_height_and_constants, validate_clvm_and_signature)
+
+    from chia.consensus.default_constants import DEFAULT_CONSTANTS as C
+
+    r = random.Random(12)
+    ACS = Program.to(1)
+    ACS_PH = ACS.get_tree_hash()
+    flags = get_flags_for_height_and_constants(9_700_000, C) | MEMPOOL_MODE
+    H, T = 10_000_000, 1_800_000_000
+    cases = []
+    while len(cases) < 1500:
+        coins, css = [], []
+        for _ in range(r.choice([1, 1, 2, 3])):
+            coin = Coin(bytes(r.getrandbits(8) for _ in range(32)), ACS_PH, uint64(r.randint(1, 1000)))
+            conds = []
+            for _ in range(r.randint(0, 4)):
+                op = r.choice([74, 75, 80, 81, 82, 83, 84, 85, 86, 87])
+                big = op in (74, 80, 81, 84, 85)  # seconds
+                if op in (74, 75):  # birth: often right
+                    v = r.choice([T - r.randint(0, 5000), H - r.randint(0, 100)]) if r.random() < 0.5 else r.randint(0, 2**32 - 1)
+                    v = v if big else v % 2**32
+                elif op in (81, 83, 85, 87):  # absolute
+                    v = (T if big else H) + r.randint(-300, 300)
+                else:  # relative
+                    v = r.choice([0, 1, r.randint(0, 400), 2**32 - r.randint(1, 50) if not big else 2**64 - r.randint(1, 50)])
+                conds.append([op, v])
+            coins.append(coin)
+            css.append(CoinSpend(coin, sp(ACS), sp(Program.to(conds))))
+        sb = SpendBundle(css, G2Element())
+        try:
+            sbc, _ = validate_clvm_and_signature(sb, C.MAX_BLOCK_COST_CLVM // 2, C, flags)[:2]
+        except ValueError:
+            continue
+        records = {}
+        for coin in coins:
+            if r.random() < 0.03:
+                continue  # no record: INVALID_COIN_ID
+            records[coin.name()] = CoinRecord(coin, uint32(H - r.randint(0, 300)), uint32(0), False,
+                                              uint64(T - r.randint(0, 6000)))
+        prev, ts, nowrap = H + r.randint(-50, 50), T + r.randint(-500, 500), r.random() < 0.5
+        err = check_time_locks(records, sbc, uint32(prev), uint64(ts), nowrap)
+        cases.append({
+            "bundle": bytes(sb).hex(), "prev_height": prev, "timestamp": ts, "nowrap": nowrap,
+            "records": [{"coin_id": k.hex(), "confirmed_block_index": int(v.confirmed_block_index),
+                         "timestamp": int(v.timestamp)} for k, v in records.items()],
+            "error": err or 0,
+        })
+    write_gz("sim/testdata/timelocks.json.gz", {"flags": int(flags), "cases": cases})
+    from collections import Counter
+    print("timelocks:", Counter(c["error"] for c in cases).most_common())
+
+
 def sim_vectors() -> None:
     """Random spend bundles of the anyone-can-spend puzzle 1, whose
     solutions are condition lists, valid and broken, with chia_rs's verdict:
@@ -594,11 +658,7 @@ def sim_vectors() -> None:
         cases = [verdict(sb, f) for sb in list(special_cases()) + [make_case() for _ in range(n)]]
         corpora.append({"name": name, "flags": int(f), "cases": cases})
         print(f"sim {name}:", Counter(c.get("error", 0) for c in cases).most_common())
-    path = os.path.join(REPO, "sim/testdata/validate.json.gz")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    data = json.dumps({"height": height, "max_cost": max_cost, "corpora": corpora}).encode()
-    with open(path, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as fh:
-        fh.write(data)
+    write_gz("sim/testdata/validate.json.gz", {"height": height, "max_cost": max_cost, "corpora": corpora})
 
 
 chia_vectors()
@@ -614,3 +674,4 @@ cat_vectors()
 singleton_vectors()
 sim_codes()
 sim_vectors()
+sim_timelock_vectors()
