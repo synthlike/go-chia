@@ -726,6 +726,98 @@ def offer_vectors() -> None:
         "zdict_sha256": std_hash(zdict_for_version(6)).hex(), "trades": trades})
 
 
+def did_vectors() -> None:
+    """DID bundles built with chia's DIDRecoveryPuzzle in the order go-chia's
+    did package writes conditions: a create (launcher and eve spend), a
+    transfer, a metadata update (two spends) and an NFT assigned to the
+    DID, for a DID with no recovery list and one with two recovery DIDs."""
+    from chia_rs import AugSchemeMPL, CoinSpend
+
+    from chia.types.condition_opcodes import ConditionOpcode as Op
+    from chia.wallet.did_wallet.did_wallet_puzzles import DIDMetadata, DIDRecoveryPuzzle, RecoveryList
+    from chia.wallet.puzzles import singleton_top_layer_v1_1 as st
+    from chia.wallet.puzzles.p2_delegated_puzzle_or_hidden_puzzle import (
+        DEFAULT_HIDDEN_PUZZLE_HASH, calculate_synthetic_secret_key, puzzle_for_pk, solution_for_conditions)
+    from chia.wallet.puzzles.puzzle_drivers import UnknownPuzzle
+
+    keys = [AugSchemeMPL.key_gen(bytes([0x51 + i]) * 32) for i in range(2)]
+    synth = [calculate_synthetic_secret_key(k, DEFAULT_HIDDEN_PUZZLE_HASH) for k in keys]
+    inner = [puzzle_for_pk(k.get_g1()) for k in keys]
+    ph = [p.get_tree_hash() for p in inner]
+    royalty_ph = b32()
+    nft_meta = Program.to([("u", ["https://example.com/3.png"]), ("h", b"\x0b" * 32), ("mu", []), ("lu", []),
+                           ("sn", 1), ("st", 1)])
+
+    def did_inner(launcher_id, p2, meta, recovery, num):
+        return DIDRecoveryPuzzle(inner_puzzle=UnknownPuzzle(known_program=p2), self_launcher_id=launcher_id,
+                                 metadata=DIDMetadata(meta), recovery_list=RecoveryList(ids=recovery),
+                                 num_of_backup_ids_needed=uint64(num)).program
+
+    def did_spend(coin, lineage, launcher_id, p2, meta, recovery, num, conds):
+        puzzle = st.puzzle_for_singleton(launcher_id, did_inner(launcher_id, p2, meta, recovery, num))
+        sol = st.solution_for_singleton(lineage, uint64(coin.amount), Program.to([1, solution_for_conditions(conds)]))
+        return CoinSpend(coin, sp(puzzle), sp(sol))
+
+    def recreate(spend, launcher_id, owner, new_owner, meta, new_meta, recovery, num, extra=()):
+        """The spend of the DID coin that spend creates, to new_owner with
+        new_meta, and the coin after it."""
+        coin = nft_child(spend)
+        new_inner = did_inner(launcher_id, inner[new_owner], new_meta, recovery, num).get_tree_hash()
+        s = did_spend(coin, st.lineage_proof_for_coinsol(spend), launcher_id, inner[owner], meta, recovery, num,
+                      [[Op.CREATE_COIN, new_inner, 1, [ph[new_owner]]], *extra])
+        return s
+
+    out = {"keys": [bytes(k).hex() for k in keys], "royalty_puzzle_hash": royalty_ph.hex()}
+    for name, meta, recovery, num in [("plain", {"name": "alice"}, [], 0),
+                                      ("recovery", {}, [b32(), b32()], 1)]:
+        xch = Coin(b32(), ph[0], uint64(10000))
+        launcher_id = Coin(xch.name(), st.SINGLETON_LAUNCHER_HASH, uint64(1)).name()
+        first = did_inner(launcher_id, inner[0], meta, recovery, num)
+        (create_launcher, assert_ann), launcher_spend = st.launch_conditions_and_coinsol(xch, first, [], uint64(1))
+        xch_conds = [[Op.CREATE_COIN, ph[0], 10000 - 1 - 10], [Op.RESERVE_FEE, 10], create_launcher, assert_ann]
+        eve = Coin(launcher_id, st.puzzle_hash_for_singleton(launcher_id, first.get_tree_hash()), uint64(1))
+        eve_spend = did_spend(eve, st.lineage_proof_for_coinsol(launcher_spend), launcher_id, inner[0], meta,
+                              recovery, num, [[Op.CREATE_COIN, first.get_tree_hash(), 1, [ph[0]]]])
+        create = sign_bundle([CoinSpend(xch, sp(inner[0]), sp(solution_for_conditions(xch_conds))), launcher_spend,
+                              eve_spend], [synth[0]])
+        # key 0 sends it to key 1
+        t = recreate(eve_spend, launcher_id, 0, 1, meta, meta, recovery, num)
+        transfer = sign_bundle([t], [synth[0]])
+        # key 1 changes the metadata, and spends the new coin to reveal it
+        new_meta = {"name": "bob", "site": "https://example.com"}
+        u1 = recreate(t, launcher_id, 1, 1, meta, new_meta, recovery, num)
+        u2 = recreate(u1, launcher_id, 1, 1, new_meta, new_meta, recovery, num)
+        update = sign_bundle([u1, u2], [synth[1]])
+        # an NFT minted to key 1 is assigned to the DID, which approves it
+        origin = Coin(b32(), b32(), uint64(1))
+        nft_id = Coin(origin.name(), st.SINGLETON_LAUNCHER_HASH, uint64(1)).name()
+        state = nft_state(nft_id, nft_meta, inner[1], royalty_ph, 200)
+        _, nft_launcher_spend = st.launch_conditions_and_coinsol(origin, state, [], uint64(1))
+        nft_eve = Coin(nft_id, st.puzzle_hash_for_singleton(nft_id, state.get_tree_hash()), uint64(1))
+        nft_eve_spend = nft_coin_spend(nft_eve, st.lineage_proof_for_coinsol(nft_launcher_spend), nft_id, nft_meta,
+                                       inner[1], royalty_ph, 200, [[Op.CREATE_COIN, ph[1], 1, [ph[1]]],
+                                                                    [-10, None, [], None]])
+        nft_coin = nft_child(nft_eve_spend)
+        did_coin_inner = did_inner(launcher_id, inner[1], new_meta, recovery, num).get_tree_hash()
+        approve = recreate(u2, launcher_id, 1, 1, new_meta, new_meta, recovery, num,
+                           [[Op.CREATE_PUZZLE_ANNOUNCEMENT, nft_id]])
+        assign = nft_coin_spend(nft_coin, st.lineage_proof_for_coinsol(nft_eve_spend), nft_id, nft_meta, inner[1],
+                                royalty_ph, 200, [[Op.CREATE_COIN, ph[1], 1, [ph[1]]],
+                                                  [-10, launcher_id, [], did_coin_inner]])
+        assigned = sign_bundle([approve, assign], [synth[1]])
+        out[name] = {
+            "xch_coin": coin_json(xch), "launcher_id": launcher_id.hex(), "metadata": bytes(DIDMetadata(meta).as_program()).hex(),
+            "new_metadata": bytes(DIDMetadata(new_meta).as_program()).hex(),
+            "recovery_ids": [i.hex() for i in recovery], "num_required": num,
+            "create": bytes(create).hex(), "transfer": bytes(transfer).hex(), "update": bytes(update).hex(),
+            "nft_parent_spend": spend_json(nft_eve_spend), "nft_coin": coin_json(nft_coin),
+            "assign": bytes(assigned).hex(), "created": coin_json(nft_child(eve_spend)),
+            "transferred": coin_json(nft_child(t)), "updated": coin_json(nft_child(u2)),
+            "approved": coin_json(nft_child(approve)),
+        }
+    write("puzzles/did/testdata/vectors.json", out)
+
+
 def sim_codes() -> None:
     """sim/codes.go: chia's validation error codes, named in Go."""
     from chia.util.errors import Err
@@ -1051,6 +1143,7 @@ cat_vectors()
 singleton_vectors()
 nft_vectors()
 offer_vectors()
+did_vectors()
 sim_codes()
 sim_vectors()
 sim_timelock_vectors()
