@@ -5,6 +5,135 @@ bundles, BLS signatures, conditions, addresses, and drivers for the
 standard wallet puzzle, CATs and singletons, with a client for the full
 node RPC API.
 
+It is meant for server applications that hold existing keys and talk to
+a full node, such as a hosted endpoint like [coinset.org](https://www.coinset.org).
+It has no wallet database, mnemonic handling or key derivation: the
+application decides which coins to spend, and a `sign.Signer` that it
+supplies (in-memory keys, an HSM, a remote service) signs.
+
+## Packages
+
+| Package | What it does |
+| --- | --- |
+| `chia` | `Bytes32`, `Coin` and coin IDs, `Program` (serialized CLVM: build, read, tree hash, curry, uncurry, run), `CoinSpend`, `SpendBundle` (streamable bytes, ID, JSON) |
+| `bls` | BLS12-381 keys and signatures in Chia's augmented scheme: sign, verify, aggregate |
+| `conditions` | Condition opcodes, constructors such as `CreateCoin` and `AggSigMe`, parsing, announcement IDs |
+| `network` | Mainnet and testnet11 constants, and the additional data that `AGG_SIG_*` messages need |
+| `address` | bech32m `xch1…`/`txch1…` addresses |
+| `puzzles` | The compiled puzzles go-chia spends, embedded, with their hashes |
+| `puzzles/standard` | The standard puzzle: synthetic keys, puzzle hashes, addresses, solutions, and `Send` for XCH payments |
+| `puzzles/cat` | CAT2: puzzle hashes, lineage proofs from the parent spend, ring spends, sending, and issuing with the genesis_by_coin_id and everything_with_signature TAILs |
+| `puzzles/singleton` | singleton_top_layer v1.1: launching, spending, following, melting, and p2_singleton claims |
+| `sign` | Finds the signatures a bundle needs, signs through a `Signer`, and verifies |
+| `rpc` | Client for the full node RPC API: coin records, spends, fee estimates, `push_tx` |
+
+## Sending XCH
+
+```go
+ctx := context.Background()
+node := rpc.New(rpc.MainnetURL)
+
+sk, _ := bls.SecretKeyFromBytes(secret) // an existing key
+wallet := standard.New(sk.PublicKey())
+fmt.Println(wallet.Address(network.Mainnet.AddressPrefix))
+
+records, err := node.CoinRecordsByPuzzleHash(ctx, wallet.PuzzleHash(), rpc.CoinQuery{})
+// choose coins; here, all of them
+var coins []chia.Coin
+for _, r := range records {
+	coins = append(coins, r.Coin)
+}
+
+_, to, err := address.Decode("xch1…")
+spends, err := wallet.Send(coins, []standard.Payment{{PuzzleHash: to, Amount: 1_000_000}}, 50_000, wallet.PuzzleHash())
+
+// the standard puzzle signs with the synthetic key
+signer := sign.NewKeySigner(standard.SyntheticSecretKey(sk))
+bundle, err := sign.SpendBundle(ctx, spends, network.Mainnet, signer)
+status, err := node.PushTx(ctx, bundle) // rpc.StatusSuccess
+```
+
+## Sending a CAT
+
+CAT coins are found by hint, the receiver's inner puzzle hash. Spending
+one needs its parent's spend for the lineage proof:
+
+```go
+records, err := node.CoinRecordsByHint(ctx, wallet.PuzzleHash(), rpc.CoinQuery{})
+var cats []cat.Cat
+for _, r := range records {
+	parent, err := node.ParentSpend(ctx, r.Coin)
+	c, err := cat.FromParentSpend(parent, r.Coin)
+	if err != nil || c.AssetID != assetID {
+		continue // not a CAT, or another asset
+	}
+	cats = append(cats, c)
+}
+
+spends, err := cat.Send(wallet, cats, []standard.Payment{standard.Hinted(to, 1000)}, wallet.PuzzleHash())
+// a fee comes from an XCH coin in the same bundle
+fee, err := wallet.Send(xchCoins, nil, 50_000, wallet.PuzzleHash())
+bundle, err := sign.SpendBundle(ctx, append(spends, fee...), network.Mainnet, signer)
+```
+
+`cat.IssueGenesisByCoinID` and `cat.IssueEverythingWithSignature` issue
+new CATs; `cat.SpendAll` spends CATs with any inner puzzles.
+
+## Singletons
+
+```go
+l, err := singleton.Launch(xchCoins[0], wallet.PuzzleHash(), 1, nil)
+spends, err := wallet.Send(xchCoins, nil, fee, wallet.PuzzleHash(), l.Conditions...)
+spends = append(spends, l.LauncherSpend)
+s := l.Singleton
+
+// later: spend it, keeping the same owner
+spend, err := singleton.Spend(s, wallet.Puzzle(),
+	standard.Solution(conditions.CreateCoin(wallet.PuzzleHash(), 1)))
+next, err := singleton.Next(spend, chia.Bytes32{})
+```
+
+`singleton.ClaimP2` collects coins paid to `singleton.P2PuzzleHash`, and
+`singleton.Melt` destroys a singleton.
+
+## How it is tested
+
+Puzzle execution uses [go-clvm](https://github.com/synthlike/go-clvm).
+
+The tests compare go-chia against chia-blockchain and chia_rs rather than
+against itself:
+
+- `tools/gen_vectors.py` uses [chia-blockchain](https://github.com/Chia-Network/chia-blockchain) and chia_rs to
+  write each package's `testdata`. These cover coin IDs, tree hashes,
+  curry, BLS keys and signatures, spend bundle bytes and JSON,
+  conditions, addresses, puzzle hashes, synthetic keys and `AGG_SIG_*`
+  messages. They also include signed bundles for standard sends, CAT
+  issuance and transfers, and singleton launches, transfers and
+  p2_singleton claims. Each bundle passes chia_rs's
+  `validate_clvm_and_signature`, and go-chia must build it byte for byte.
+- Real mainnet spends, recorded from coinset.org, check CAT and
+  singleton lineage proofs and the RPC client's decoding.
+- `CHIA_RPC_URL=https://api.coinset.org go test -run Live ./rpc` runs the
+  client against a live node.
+
+Regenerate the vectors with a Python environment that has chia_rs,
+clvm, clvm_tools and chia_puzzles_py:
+
+```sh
+python -I tools/gen_vectors.py /path/to/chia-blockchain .
+```
+
+## Not covered
+
+- Keys: no mnemonics, HD derivation or wallet key search.
+- Coin selection, fee choice and tracking pending transactions are up to
+  the application; `rpc.Client.FeeEstimate` helps with fees.
+- There are no drivers yet for NFTs, DIDs, offers, vaults, clawback, or
+  the v1.0 singletons that pool plot NFTs use. `chia.Program` and
+  `conditions` are enough to spend them by hand.
+
 ## License
 
-Apache License 2.0; see [LICENSE](LICENSE).
+Apache License 2.0; see [LICENSE](LICENSE). The compiled puzzles come
+from [chia_puzzles](https://github.com/Chia-Network/chia_puzzles); see
+[NOTICE](NOTICE).
