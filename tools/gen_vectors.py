@@ -7,9 +7,11 @@ It needs a Python environment with chia-blockchain's dependencies
 ee31a4c (2026-12-03) and chia_rs 0.55.
 """
 
+import gzip
 import json
 import os
 import random
+import subprocess
 import sys
 
 sys.path.insert(0, sys.argv[1])
@@ -339,6 +341,266 @@ def singleton_vectors() -> None:
     })
 
 
+def sim_codes() -> None:
+    """sim/codes.go: chia's validation error codes, named in Go."""
+    from chia.util.errors import Err
+
+    def name(e: Err) -> str:
+        return "".join(w.capitalize() for w in e.name.split("_"))
+
+    out = ["// Code generated from chia-blockchain's chia/util/errors.py; DO NOT EDIT.", "", "package sim", "",
+           "// Error codes, with the numbers and names of chia-blockchain's Err enum.", "const ("]
+    out += [f"\t{name(e)} Code = {e.value}" for e in Err]
+    out += [")", "", "var codeNames = map[Code]string{"]
+    out += [f'\t{name(e)}: "{e.name}",' for e in Err]
+    out += ["}", ""]
+    path = os.path.join(REPO, "sim/codes.go")
+    with open(path, "w") as f:
+        f.write("\n".join(out))
+    subprocess.run(["gofmt", "-w", path], check=True)
+
+
+def sim_vectors() -> None:
+    """Random spend bundles of the anyone-can-spend puzzle 1, whose
+    solutions are condition lists, valid and broken, with chia_rs's verdict:
+    its error code, or the conditions it validated."""
+    from chia_rs import (AugSchemeMPL, CoinSpend, G2Element, MEMPOOL_MODE, SpendBundle,
+                         get_flags_for_height_and_constants, validate_clvm_and_signature)
+
+    from chia.consensus.default_constants import DEFAULT_CONSTANTS as C
+
+    from chia.util.hash import std_hash
+
+    r = random.Random(11)
+    keys = [AugSchemeMPL.key_gen(bytes([i]) * 32) for i in range(1, 4)]
+    pks = [bytes(k.get_g1()) for k in keys]
+    height = 9_700_000
+    consensus = get_flags_for_height_and_constants(height, C)
+    flags = consensus | MEMPOOL_MODE
+    max_cost = C.MAX_BLOCK_COST_CLVM // 2
+    ACS = Program.to(1)
+    ACS_PH = ACS.get_tree_hash()
+    add_data = {43: C.AGG_SIG_PARENT_ADDITIONAL_DATA, 44: C.AGG_SIG_PUZZLE_ADDITIONAL_DATA,
+                45: C.AGG_SIG_AMOUNT_ADDITIONAL_DATA, 46: C.AGG_SIG_PUZZLE_AMOUNT_ADDITIONAL_DATA,
+                47: C.AGG_SIG_PARENT_AMOUNT_ADDITIONAL_DATA, 48: C.AGG_SIG_PARENT_PUZZLE_ADDITIONAL_DATA,
+                49: b"", 50: C.AGG_SIG_ME_ADDITIONAL_DATA}
+
+    def amt(n: int) -> bytes:
+        return Program.to(n).as_atom()
+
+    def rb(n: int) -> bytes:
+        return bytes(r.getrandbits(8) for _ in range(n))
+
+    def num(lo: int, hi: int) -> int:
+        return r.choice([0, 1, lo, hi, r.randint(lo, hi), -1, -r.randint(1, 1000)]) if r.random() < 0.3 else r.randint(lo, hi)
+
+    def broken(v):
+        """A wrong-shaped replacement for an argument."""
+        return r.choice([[1, 2], b"", rb(r.choice([1, 31, 33, 47, 49])), b"\x00\x01", b"\x00", -5,
+                         2**64, 2**72, b"\x80", rb(1025)])
+
+    def make_case():
+        n = r.choice([1, 1, 2, 2, 3, 4])
+        coins, spends_conds = [], []
+        for i in range(n):
+            if i > 0 and r.random() < 0.25:
+                # a child of an earlier spend, created there: ephemeral
+                j = r.randrange(i)
+                amount = r.randint(0, 10**6)
+                coins.append(Coin(coins[j].name(), ACS_PH, uint64(amount)))
+                spends_conds[j].append([51, ACS_PH, amount])
+            else:
+                coins.append(Coin(rb(32), ACS_PH, uint64(r.choice([0, 1, 1000, 10**12, 2**63 + 5, r.randint(0, 2**40)]))))
+            spends_conds.append([])
+        sigs = []
+        for i, coin in enumerate(coins):
+            conds = spends_conds[i]
+            other = coins[r.randrange(n)]
+            for _ in range(r.choice([0, 1, 2, 3, 4, 6])):
+                kind = r.randrange(26)
+                if kind == 0:
+                    a = r.randint(0, max(0, coin.amount // 2)) if r.random() < 0.8 else num(0, 2**64 - 1)
+                    c = [51, rb(32) if r.random() < 0.9 else ACS_PH, a]
+                    if r.random() < 0.4:
+                        c.append(r.choice([[rb(32)], [rb(33)], [], [rb(5), rb(32)], [[1, 2]], b"x"]))
+                elif kind == 1:
+                    c = [52, num(0, 1000)]
+                elif kind in (2, 3):
+                    op = r.choice([43, 44, 45, 46, 47, 48, 49, 50])
+                    k = r.randrange(3)
+                    msg = rb(r.choice([0, 5, 32]))
+                    if op == 49 and r.random() < 0.2:
+                        msg = rb(3) + C.AGG_SIG_ME_ADDITIONAL_DATA
+                    c = [op, pks[k], msg]
+                    if op == 50:
+                        extra = bytes(coin.name())
+                    elif op == 43:
+                        extra = bytes(coin.parent_coin_info)
+                    elif op == 44:
+                        extra = bytes(coin.puzzle_hash)
+                    elif op == 45:
+                        extra = amt(coin.amount)
+                    elif op == 46:
+                        extra = bytes(coin.puzzle_hash) + amt(coin.amount)
+                    elif op == 47:
+                        extra = bytes(coin.parent_coin_info) + amt(coin.amount)
+                    elif op == 48:
+                        extra = bytes(coin.parent_coin_info) + bytes(coin.puzzle_hash)
+                    else:
+                        extra = b""
+                    final = msg + extra + bytes(add_data[op])
+                    if r.random() < 0.95:
+                        sigs.append(AugSchemeMPL.sign(keys[k], final if r.random() < 0.95 else final + b"!"))
+                elif kind == 4:
+                    c = [60, rb(r.choice([0, 4, 32]))]
+                elif kind == 5:
+                    msg = rb(4)
+                    spends_conds[r.randrange(n)].append([60, msg])
+                    c = [61, std_hash(bytes(other.name()) + msg) if r.random() < 0.8 else rb(32)]
+                elif kind == 6:
+                    c = [62, rb(r.choice([0, 4, 32]))]
+                elif kind == 7:
+                    msg = rb(4)
+                    spends_conds[r.randrange(n)].append([62, msg])
+                    c = [63, std_hash(bytes(ACS_PH) + msg) if r.random() < 0.8 else rb(32)]
+                elif kind == 8:
+                    c = [64, other.name() if r.random() < 0.8 else rb(32)]
+                elif kind == 9:
+                    c = [65, ACS_PH if r.random() < 0.8 else rb(32)]
+                elif kind == 10:
+                    c = [70, coin.name() if r.random() < 0.8 else rb(32)]
+                elif kind == 11:
+                    c = [71, coin.parent_coin_info if r.random() < 0.8 else rb(32)]
+                elif kind == 12:
+                    c = [72, coin.puzzle_hash if r.random() < 0.8 else rb(32)]
+                elif kind == 13:
+                    c = [73, coin.amount if r.random() < 0.8 else num(0, 2**64)]
+                elif kind == 14:
+                    c = [r.choice([74, 75]), num(0, 2**33)]
+                elif kind == 15:
+                    c = [76]
+                elif kind in (16, 17, 18):
+                    op = r.choice([80, 81, 82, 83, 84, 85, 86, 87])
+                    c = [op, num(0, 2**33) if r.random() < 0.3 else num(0, 10**7)]
+                elif kind == 19:
+                    c = [1] + [rb(3) for _ in range(r.randrange(3))]
+                elif kind == 20:
+                    c = [r.choice([2, 3, 53, 77, 90, 90, 0x0100, 0x01FF, r.randint(0x100, 0xFFFF), b"\x00\x33", 255,
+                                   [1]])] + ([num(0, 100)] if r.random() < 0.5 else [])
+                elif kind in (21, 22, 23):
+                    # a message from this spend to another
+                    dst = coins[r.randrange(n)]
+                    smode, dmode = r.randrange(8), r.randrange(8)
+                    msg = rb(r.choice([0, 3]))
+
+                    def side(mode, c):
+                        if mode == 7:
+                            return [c.name()]
+                        out = []
+                        if mode & 4:
+                            out.append(c.parent_coin_info)
+                        if mode & 2:
+                            out.append(c.puzzle_hash)
+                        if mode & 1:
+                            out.append(c.amount)
+                        return out
+                    c = [66, (smode << 3) | dmode, msg] + side(dmode, dst)
+                    if r.random() < 0.85:
+                        recv = [67, (smode << 3) | dmode, msg] + side(smode, coin)
+                        spends_conds[coins.index(dst)].append(recv)
+                elif kind == 24:
+                    c = [r.choice([66, 67]), r.choice([64, -1, 0x3F, b"\x00\x07"]), b""]
+                else:
+                    c = [r.choice([51, 52, 60, 61, 64, 70, 73, 80, 83, 50])]
+                if r.random() < 0.06 and len(c) > 1:
+                    # break one argument, or the shape of the argument list
+                    m = r.randrange(4)
+                    if m == 0:
+                        c[r.randrange(1, len(c))] = broken(None)
+                    elif m == 1:
+                        c.append(rb(2))
+                    elif m == 2:
+                        c = c[:-1]
+                    else:
+                        # an improper list: the arguments end in 7, not nil
+                        tail = Program.to(7)
+                        for x in reversed(c):
+                            tail = Program.to((x, tail))
+                        c = tail
+                conds.append(c)
+                if r.random() < 0.02:
+                    conds.append(c)  # the same condition twice: a duplicate output for CREATE_COIN
+        css = []
+        for i, coin in enumerate(coins):
+            sol = Program.to(spends_conds[i])
+            puz = ACS
+            roll = r.random()
+            if roll < 0.02:
+                puz = Program.to([8])  # (x) raises
+            elif roll < 0.04:
+                sol = Program.to(r.choice([5, (1, 7), [[51, rb(32), 1], 9]]))
+            elif roll < 0.05:
+                coin = Coin(coin.parent_coin_info, rb(32), coin.amount)
+            css.append(CoinSpend(coin, sp(puz), sp(sol)))
+        if r.random() < 0.02:
+            css.append(css[0])  # a coin spent twice
+        sig = AugSchemeMPL.aggregate(sigs) if sigs else G2Element()
+        return SpendBundle(css, sig)
+
+    def special_cases():
+        # more CREATE_COIN cost than the mempool allows one bundle
+        many = [[51, std_hash(i.to_bytes(4, "big")), 0] for i in range(3100)]
+        yield SpendBundle([CoinSpend(Coin(rb(32), ACS_PH, uint64(1)), sp(ACS), sp(Program.to(many)))], G2Element())
+        # just under the limit
+        yield SpendBundle([CoinSpend(Coin(rb(32), ACS_PH, uint64(1)), sp(ACS), sp(Program.to(many[:3000])))],
+                          G2Element())
+        # more than 1024 announcements in one spend
+        anns = [[60, i.to_bytes(2, "big")] for i in range(1025)]
+        yield SpendBundle([CoinSpend(Coin(rb(32), ACS_PH, uint64(1)), sp(ACS), sp(Program.to(anns)))], G2Element())
+        yield SpendBundle([CoinSpend(Coin(rb(32), ACS_PH, uint64(1)), sp(ACS), sp(Program.to(anns[:1024])))],
+                          G2Element())
+
+    def opt(v):
+        return None if v is None else int(v)
+
+    def verdict(sb, flags):
+        try:
+            sbc, _ = validate_clvm_and_signature(sb, max_cost, C, flags)[:2]
+        except ValueError as e:
+            return {"bundle": bytes(sb).hex(), "error": int(e.args[1])}
+        return {"bundle": bytes(sb).hex(), "result": {
+            "cost": sbc.cost, "execution_cost": sbc.execution_cost, "condition_cost": sbc.condition_cost,
+            "reserve_fee": sbc.reserve_fee, "removal_amount": str(sbc.removal_amount),
+            "addition_amount": str(sbc.addition_amount), "height_absolute": sbc.height_absolute,
+            "seconds_absolute": sbc.seconds_absolute, "before_height_absolute": opt(sbc.before_height_absolute),
+            "before_seconds_absolute": opt(sbc.before_seconds_absolute),
+            "spends": [{
+                "coin_id": bytes(s.coin_id).hex(), "height_relative": opt(s.height_relative),
+                "seconds_relative": opt(s.seconds_relative), "before_height_relative": opt(s.before_height_relative),
+                "before_seconds_relative": opt(s.before_seconds_relative), "birth_height": opt(s.birth_height),
+                "birth_seconds": opt(s.birth_seconds), "execution_cost": s.execution_cost,
+                "condition_cost": s.condition_cost,
+                "create_coin": sorted([bytes(ph).hex(), int(a), (bytes(h).hex() if h is not None else None)]
+                                      for ph, a, h in s.create_coin),
+            } for s in sbc.spends],
+        }}
+
+    from collections import Counter
+
+    # the mempool's rules, and consensus alone: unknown conditions and
+    # loose argument lists are allowed there, and cost what they cost
+    corpora = []
+    for name, f, n in [("mempool", flags, 3000), ("consensus", consensus, 1500)]:
+        cases = [verdict(sb, f) for sb in list(special_cases()) + [make_case() for _ in range(n)]]
+        corpora.append({"name": name, "flags": int(f), "cases": cases})
+        print(f"sim {name}:", Counter(c.get("error", 0) for c in cases).most_common())
+    path = os.path.join(REPO, "sim/testdata/validate.json.gz")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = json.dumps({"height": height, "max_cost": max_cost, "corpora": corpora}).encode()
+    with open(path, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as fh:
+        fh.write(data)
+
+
 chia_vectors()
 bls_vectors()
 spend_bundle_vectors()
@@ -350,3 +612,5 @@ standard_vectors()
 sign_vectors()
 cat_vectors()
 singleton_vectors()
+sim_codes()
+sim_vectors()
