@@ -10,6 +10,7 @@ import (
 	"github.com/synthlike/go-chia/chia"
 	"github.com/synthlike/go-chia/conditions"
 	"github.com/synthlike/go-chia/puzzles/cat"
+	"github.com/synthlike/go-chia/puzzles/nft"
 	"github.com/synthlike/go-chia/puzzles/singleton"
 	"github.com/synthlike/go-chia/puzzles/standard"
 	"github.com/synthlike/go-chia/rpc"
@@ -303,5 +304,56 @@ func TestSingleton(t *testing.T) {
 	unspent(t, s, next.Coin)
 	if r, _ := s.CoinRecord(p2.ID()); !r.Spent {
 		t.Fatal("the payment to the singleton is unspent")
+	}
+}
+
+func TestNFT(t *testing.T) {
+	s := New()
+	alice, bob := newWallet(1), newWallet(2)
+	xch := s.Mint(alice.PuzzleHash(), 1_000_000)
+	meta := nft.Metadata{DataURIs: []string{"https://example.com/a.png"}, DataHash: make([]byte, 32), EditionNumber: 1, EditionTotal: 1}
+	m, err := nft.Mint(alice.Layer, xch, meta.Program(), &nft.Royalty{PuzzleHash: alice.PuzzleHash(), BasisPoints: 500}, bob.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spends, err := alice.Send([]chia.Coin{xch}, nil, 0, alice.PuzzleHash(), m.Conditions...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.bundle(t, s, append(spends, m.Spends...)))
+	s.Farm()
+
+	// bob finds it by hint, as a wallet would
+	recs := s.CoinRecordsByHint(bob.PuzzleHash(), rpc.CoinQuery{})
+	if len(recs) != 1 {
+		t.Fatalf("bob's hinted coins: %v", recs)
+	}
+	parent, _ := s.PuzzleAndSolution(recs[0].Coin.ParentCoinInfo)
+	n, err := nft.FromParentSpend(parent, recs[0].Coin)
+	if err != nil || n.LauncherID != m.NFT.LauncherID {
+		t.Fatalf("bob's NFT: %+v, %v", n, err)
+	}
+
+	// bob adds a URI, then sends it to alice
+	spend, n, err := nft.UpdateMetadata(bob.Layer, n, nft.MetaURI, "https://example.com/a.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, bob.bundle(t, s, []chia.CoinSpend{spend}))
+	s.Farm()
+	spend, n, err = nft.Transfer(bob.Layer, n, alice.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, bob.bundle(t, s, []chia.CoinSpend{spend}))
+	s.Farm()
+	unspent(t, s, n.Coin)
+	if md, _ := nft.ParseMetadata(n.Metadata); len(md.MetaURIs) != 1 {
+		t.Fatalf("metadata %+v", md)
+	}
+
+	// alice cannot spend it as bob
+	if _, _, err := nft.Transfer(bob.Layer, n, bob.PuzzleHash()); err == nil {
+		t.Fatal("spent alice's NFT with bob's puzzle")
 	}
 }
