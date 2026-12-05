@@ -4,8 +4,8 @@
 // the owner's p2 puzzle.
 //
 // An NFT's owner is its p2 puzzle, such as a standard wallet puzzle. The
-// ownership layer's owner field names a DID; this package keeps it but
-// does not drive DIDs, so it mints NFTs without one.
+// ownership layer's owner field names a DID, which SetDID changes with
+// the DID's approval (see the did package). Mint mints NFTs without one.
 package nft
 
 import (
@@ -233,6 +233,33 @@ func Transfer(owner standard.Layer, n NFT, to chia.Bytes32, extra ...conditions.
 		conds = append(conds, TransferCondition(nil, nil, nil))
 	}
 	spend, err := Spend(n, owner.Puzzle(), standard.Solution(append(conds, extra...)...))
+	if err != nil {
+		return chia.CoinSpend{}, NFT{}, err
+	}
+	next, err := Next(spend)
+	return spend, next, err
+}
+
+// SetDID assigns the NFT, which the standard puzzle layer owns and keeps,
+// to the DID with launcher ID didID, or removes its DID with didID nil.
+// The NFT must have the ownership layer. Assigning needs the DID's
+// approval in the same bundle (did.ApproveNFTs), and didInnerPuzzleHash
+// is the inner puzzle hash of the DID coin that approves, before its
+// spend. It returns the spend, which needs the layer's signature, and
+// the NFT it creates.
+func SetDID(owner standard.Layer, n NFT, didID, didInnerPuzzleHash *chia.Bytes32, extra ...conditions.Condition) (chia.CoinSpend, NFT, error) {
+	if n.Ownership == nil {
+		return chia.CoinSpend{}, NFT{}, errors.New("nft: the NFT has no ownership layer")
+	}
+	if didID != nil && didInnerPuzzleHash == nil {
+		return chia.CoinSpend{}, NFT{}, errors.New("nft: assigning a DID needs its inner puzzle hash")
+	}
+	if didID == nil {
+		didInnerPuzzleHash = nil
+	}
+	ph := owner.PuzzleHash()
+	conds := append([]conditions.Condition{conditions.CreateCoin(ph, n.Coin.Amount, ph[:]), TransferCondition(didID, nil, didInnerPuzzleHash)}, extra...)
+	spend, err := Spend(n, owner.Puzzle(), standard.Solution(conds...))
 	if err != nil {
 		return chia.CoinSpend{}, NFT{}, err
 	}
