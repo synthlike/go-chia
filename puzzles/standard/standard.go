@@ -121,8 +121,10 @@ func Hinted(ph chia.Bytes32, amount uint64) Payment {
 
 // Send spends coins, all locked by this puzzle, to make the payments,
 // leave fee for the farmer, and send what is left to change. The first
-// coin creates the outputs; the others require it to be spent with them.
-func (l Layer) Send(coins []chia.Coin, payments []Payment, fee uint64, change chia.Bytes32) ([]chia.CoinSpend, error) {
+// coin creates the outputs and outputs the extra conditions, such as an
+// announcement assertion that ties the spend to others; the other coins
+// require it to be spent with them.
+func (l Layer) Send(coins []chia.Coin, payments []Payment, fee uint64, change chia.Bytes32, extra ...conditions.Condition) ([]chia.CoinSpend, error) {
 	if len(coins) == 0 {
 		return nil, errors.New("standard: no coins to spend")
 	}
@@ -153,6 +155,7 @@ func (l Layer) Send(coins []chia.Coin, payments []Payment, fee uint64, change ch
 	if fee > 0 {
 		conds = append(conds, conditions.ReserveFee(fee))
 	}
+	conds = append(conds, extra...)
 	primary := coins[0]
 	spends := []chia.CoinSpend{l.Spend(primary, conds...)}
 	for _, c := range coins[1:] {
