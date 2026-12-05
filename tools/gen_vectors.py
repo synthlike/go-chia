@@ -232,6 +232,67 @@ def sign_vectors() -> None:
     })
 
 
+def coin_json(c) -> dict:
+    return {"parent_coin_info": "0x" + c.parent_coin_info.hex(), "puzzle_hash": "0x" + c.puzzle_hash.hex(),
+            "amount": c.amount}
+
+
+def cat_vectors() -> None:
+    from chia_rs import AugSchemeMPL, CoinSpend
+
+    from chia.types.condition_opcodes import ConditionOpcode as Op
+    from chia.wallet.cat_wallet.cat_utils import CAT_MOD, SpendableCAT, construct_cat_puzzle, \
+        unsigned_spend_bundle_for_spendable_cats
+    from chia.wallet.lineage_proof import LineageProof
+    from chia.wallet.puzzles.p2_delegated_puzzle_or_hidden_puzzle import (
+        DEFAULT_HIDDEN_PUZZLE_HASH, calculate_synthetic_secret_key, puzzle_for_pk, solution_for_conditions)
+    from chia_puzzles_py.programs import EVERYTHING_WITH_SIGNATURE, GENESIS_BY_COIN_ID
+
+    sk0 = AugSchemeMPL.key_gen(b"\x11" * 32)
+    sk1 = AugSchemeMPL.key_gen(b"\x22" * 32)
+    synth0 = calculate_synthetic_secret_key(sk0, DEFAULT_HIDDEN_PUZZLE_HASH)
+    inner0 = puzzle_for_pk(sk0.get_g1())
+    ph0 = inner0.get_tree_hash()
+    ph1 = puzzle_for_pk(sk1.get_g1()).get_tree_hash()
+
+    def issuance(make_tail, keys):
+        # what cat.issue builds: the XCH coin pays the eve coin, fee and change
+        xch = Coin(b32(), ph0, uint64(10000))
+        tail = make_tail(xch)
+        asset = tail.get_tree_hash()
+        eve_ph = construct_cat_puzzle(CAT_MOD, asset, inner0).get_tree_hash()
+        xch_conds = [[Op.CREATE_COIN, eve_ph, 1000], [Op.CREATE_COIN, ph0, 8990], [Op.RESERVE_FEE, 10]]
+        eve = Coin(xch.name(), eve_ph, uint64(1000))
+        inner_sol = solution_for_conditions([[Op.CREATE_COIN, ph0, 1000, [ph0]], [Op.CREATE_COIN, None, -113, tail, []]])
+        cat_spends = unsigned_spend_bundle_for_spendable_cats(
+            CAT_MOD, [SpendableCAT(eve, asset, inner0, inner_sol, lineage_proof=LineageProof())]).coin_spends
+        spends = [CoinSpend(xch, sp(inner0), sp(solution_for_conditions(xch_conds)))] + list(cat_spends)
+        sb = sign_bundle(spends, keys)
+        return {"xch_coin": coin_json(xch), "asset_id": asset.hex(), "bundle": bytes(sb).hex()}
+
+    by_coin = issuance(lambda xch: Program.from_bytes(GENESIS_BY_COIN_ID).curry(xch.name()), [synth0])
+    sig_tail = Program.from_bytes(EVERYTHING_WITH_SIGNATURE).curry(sk1.get_g1())
+    with_sig = issuance(lambda xch: sig_tail, [synth0, sk1])
+    with_sig["tail_pk"] = bytes(sk1.get_g1()).hex()
+
+    # a transfer of two CAT coins whose parents were CATs
+    asset = sig_tail.get_tree_hash()
+    cat_ph0 = construct_cat_puzzle(CAT_MOD, asset, inner0).get_tree_hash()
+    parents = [Coin(b32(), cat_ph0, uint64(600)), Coin(b32(), cat_ph0, uint64(400))]
+    coins = [Coin(p.name(), cat_ph0, p.amount) for p in parents]
+    primary = solution_for_conditions([[Op.CREATE_COIN, ph1, 700, [ph1]], [Op.CREATE_COIN, ph0, 300, [ph0]]])
+    cats = [SpendableCAT(c, asset, inner0, primary if i == 0 else solution_for_conditions([]),
+                         lineage_proof=LineageProof(p.parent_coin_info, ph0, uint64(p.amount)))
+            for i, (c, p) in enumerate(zip(coins, parents))]
+    transfer = sign_bundle(list(unsigned_spend_bundle_for_spendable_cats(CAT_MOD, cats).coin_spends), [synth0])
+    write("puzzles/cat/testdata/vectors.json", {
+        "genesis_by_coin_id": by_coin,
+        "everything_with_signature": with_sig,
+        "transfer": {"asset_id": asset.hex(), "parents": [coin_json(p) for p in parents],
+                     "coins": [coin_json(c) for c in coins], "bundle": bytes(transfer).hex()},
+    })
+
+
 chia_vectors()
 bls_vectors()
 spend_bundle_vectors()
@@ -241,3 +302,4 @@ network_vectors()
 puzzle_vectors()
 standard_vectors()
 sign_vectors()
+cat_vectors()
