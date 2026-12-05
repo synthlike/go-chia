@@ -15,9 +15,11 @@ import (
 // Send spends cats, all owned by the standard puzzle layer, to make the
 // payments, sending what is left to the inner puzzle hash change. Payment
 // puzzle hashes are inner puzzle hashes: the receiver's standard puzzle
-// hash, not the CAT puzzle hash. To pay a fee, spend an XCH coin in the
-// same bundle (standard.Layer.Send with no payments).
-func Send(layer standard.Layer, cats []Cat, payments []standard.Payment, change chia.Bytes32) ([]chia.CoinSpend, error) {
+// hash, not the CAT puzzle hash. The first coin outputs the extra
+// conditions, such as announcement assertions; CREATE_COINs among them
+// are paid for like payments. To pay a fee, spend an XCH coin in the same
+// bundle (standard.Layer.Send with no payments).
+func Send(layer standard.Layer, cats []Cat, payments []standard.Payment, change chia.Bytes32, extra ...conditions.Condition) ([]chia.CoinSpend, error) {
 	if len(cats) == 0 {
 		return nil, errors.New("cat: no coins to spend")
 	}
@@ -35,6 +37,11 @@ func Send(layer standard.Layer, cats []Cat, payments []standard.Payment, change 
 		out.Add(&out, new(big.Int).SetUint64(p.Amount))
 		conds = append(conds, conditions.CreateCoin(p.PuzzleHash, p.Amount, p.Memos...))
 	}
+	for _, c := range extra {
+		if cc, ok := c.AsCreateCoin(); ok {
+			out.Add(&out, new(big.Int).SetUint64(cc.Amount))
+		}
+	}
 	left := new(big.Int).Sub(&in, &out)
 	if left.Sign() < 0 {
 		return nil, fmt.Errorf("cat: coins hold %s, payments need %s", &in, &out)
@@ -42,6 +49,7 @@ func Send(layer standard.Layer, cats []Cat, payments []standard.Payment, change 
 	if left.Sign() > 0 {
 		conds = append(conds, conditions.CreateCoin(change, left.Uint64(), change[:]))
 	}
+	conds = append(conds, extra...)
 	spends := make([]Spend, len(cats))
 	for i, c := range cats {
 		var sol chia.Program

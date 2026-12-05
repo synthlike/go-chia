@@ -9,6 +9,7 @@ import (
 
 	"github.com/synthlike/go-chia/bls"
 	"github.com/synthlike/go-chia/chia"
+	"github.com/synthlike/go-chia/conditions"
 	"github.com/synthlike/go-chia/network"
 	"github.com/synthlike/go-chia/puzzles/standard"
 	"github.com/synthlike/go-chia/sign"
@@ -163,6 +164,17 @@ func TestTransfer(t *testing.T) {
 	// outputs must balance
 	if _, err := Send(owner, cats, []standard.Payment{standard.Hinted(receiver.PuzzleHash(), 1001)}, owner.PuzzleHash()); err == nil {
 		t.Error("overspending accepted")
+	}
+	// extra conditions follow the change, and CREATE_COINs among them are
+	// paid for
+	extra := conditions.CreateCoin(receiver.PuzzleHash(), 7)
+	spends, err = Send(owner, cats, []standard.Payment{standard.Hinted(receiver.PuzzleHash(), 700)}, owner.PuzzleHash(), extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	children, err = Children(spends[0])
+	if err != nil || len(children) != 3 || children[1].Coin.Amount != 293 || children[2].Coin.Amount != 7 {
+		t.Fatalf("with an extra CREATE_COIN: %v, %v", children, err)
 	}
 	bad := cats[1]
 	bad.AssetID[0] ^= 1
