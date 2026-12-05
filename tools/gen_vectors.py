@@ -1,0 +1,59 @@
+"""Generates go-chia's test vectors with chia-blockchain.
+
+Usage: python gen_vectors.py CHIA_BLOCKCHAIN_CHECKOUT GO_CHIA_REPO
+
+It needs a Python environment with chia-blockchain's dependencies
+(chia_rs, clvm, ...). The vectors were generated with chia-blockchain
+ee31a4c (2026-12-03) and chia_rs 0.55.
+"""
+
+import json
+import os
+import random
+import sys
+
+sys.path.insert(0, sys.argv[1])
+REPO = sys.argv[2]
+
+from chia.types.blockchain_format.program import Program  # noqa: E402
+from chia_rs import Coin  # noqa: E402
+from chia_rs.sized_bytes import bytes32  # noqa: E402
+from chia_rs.sized_ints import uint64  # noqa: E402
+
+rng = random.Random(7)
+
+
+def b32() -> bytes32:
+    return bytes32(bytes(rng.getrandbits(8) for _ in range(32)))
+
+
+def write(rel: str, data: object) -> None:
+    path = os.path.join(REPO, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(data, f, indent=1)
+        f.write("\n")
+
+
+def chia_vectors() -> None:
+    from chia.wallet.cat_wallet.cat_utils import CAT_MOD
+
+    coins = []
+    for amount in [0, 1, 127, 128, 255, 256, 1000, 2**31, 2**63, 2**64 - 1]:
+        c = Coin(b32(), b32(), uint64(amount))
+        coins.append({"parent": c.parent_coin_info.hex(), "puzzle_hash": c.puzzle_hash.hex(),
+                      "amount": amount, "id": c.name().hex()})
+    values = [0, 1, -1, 127, 128, -128, 255, 2**64, b"", b"\x00", b"hello", bytes(63), bytes(64),
+              bytes(8191), bytes(8192), [1, 2, 3], [b"a", [b"b", []], (1, 2)], (b"x", b"y")]
+    programs = []
+    for v in values:
+        p = Program.to(v)
+        programs.append({"hex": bytes(p).hex(), "tree_hash": p.get_tree_hash().hex()})
+    args = [Program.to(b32()), Program.to(42), Program.to([1, (2, 3)])]
+    curried = CAT_MOD.curry(*args)
+    curry = {"mod": bytes(CAT_MOD).hex(), "args": [bytes(a).hex() for a in args],
+             "curried": bytes(curried).hex(), "tree_hash": curried.get_tree_hash().hex()}
+    write("chia/testdata/vectors.json", {"coins": coins, "programs": programs, "curry": curry})
+
+
+chia_vectors()
