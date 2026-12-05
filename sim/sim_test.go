@@ -357,3 +357,38 @@ func TestNFT(t *testing.T) {
 		t.Fatal("spent alice's NFT with bob's puzzle")
 	}
 }
+
+// TestCopies changes the bundles the simulator takes and returns, and
+// checks that its own stay as they were.
+func TestCopies(t *testing.T) {
+	s := New()
+	alice := newWallet(1)
+	coin := s.Mint(alice.PuzzleHash(), 10_000)
+	spends, err := alice.Send([]chia.Coin{coin}, nil, 100, alice.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := alice.bundle(t, s, spends)
+	want, wantSolution := sb.ID(), sb.CoinSpends[0].Solution.TreeHash()
+	push(t, s, sb)
+	sb.CoinSpends[0].Solution[0] ^= 1
+	sb.CoinSpends[0] = chia.CoinSpend{}
+
+	got := s.Mempool()
+	got[0].CoinSpends[0].PuzzleReveal[0] ^= 1
+	got[0].CoinSpends[0] = chia.CoinSpend{}
+	if id := s.Mempool()[0].ID(); id != want {
+		t.Fatalf("the mempool's bundle changed: %s, want %s", id, want)
+	}
+
+	b := s.Farm()
+	b.Bundles[0].CoinSpends[0].Solution[0] ^= 1
+	spend, ok := s.PuzzleAndSolution(coin.ID())
+	if !ok {
+		t.Fatal("no puzzle and solution")
+	}
+	spend.Solution[0] ^= 1
+	if again, _ := s.PuzzleAndSolution(coin.ID()); again.Solution.TreeHash() != wantSolution {
+		t.Fatal("the recorded spend changed")
+	}
+}
