@@ -3,14 +3,23 @@
 A Go library for building and signing Chia transactions: coins, spend
 bundles, BLS signatures, conditions, addresses, and drivers for the
 standard wallet puzzle, CATs, singletons, NFTs, DIDs, clawbacks and
-offers, with a client for the full node RPC API.
+offers. It includes a full node RPC client, tools for reviewing spends
+before signing, and an in-memory simulator for testing transactions.
 
 It is meant for server applications that talk to a full node, such as a
 hosted endpoint like [coinset.org](https://www.coinset.org). It derives
 keys from a mnemonic as chia's keychain does, but has no wallet
 database: the application decides which coins to spend, and a
-`sign.Signer` that it supplies (in-memory keys, an HSM, a remote
+`sign.Signer` that it supplies (in-memory keys, an HSM, or a remote
 service) signs.
+
+## Installation
+
+Requires Go 1.27 or newer.
+
+```sh
+go get github.com/synthlike/go-chia
+```
 
 ## Packages
 
@@ -33,10 +42,9 @@ service) signs.
 | `wallet` | A wallet's derived keys (lookup by puzzle hash, a signer for them, watch-only), discovering the indices in use, classifying coins (XCH, CAT, NFT, DID, singleton, clawback), and explaining what a bundle does to the wallet before signing it |
 | `sign` | Finds the signatures a bundle needs, signs through a `Signer`, and verifies |
 | `rpc` | Client for the full node RPC API: coin records, spends, fee estimates, `push_tx` |
-| `sim` | A coin-set simulator: validates spend bundles as the mempool does, and farms blocks, so drivers can be tested without a node |
+| `sim` | In-memory coin set, mempool, block farming and an HTTP handler for testing drivers and RPC callers locally |
 
-Runnable programs for XCH payments and CAT issuance and transfers are in
-[examples](examples/README.md).
+Runnable programs for the common tasks are in [examples](examples/README.md).
 
 ## Sending XCH
 
@@ -70,13 +78,14 @@ master public key alone, with `keys.WalletPublicKey(masterPK, i)`.
 
 ## Wallets
 
-`wallet.Keys` holds a wallet's derived keys. It signs anything the
-wallet's standard puzzles own, and `wallet.Explain` says what a bundle
-does before it does:
+`wallet.Keys` holds derived wallet keys and can sign requests for keys it
+holds. `wallet.Discover` scans puzzle hashes and hints, including spent
+coins, until it reaches the given gap of unused indices. A watch-only
+wallet can derive unhardened addresses from the master public key.
 
 ```go
 k := wallet.FromMaster(master) // or wallet.WatchOnly(masterPK)
-used, err := wallet.Discover(ctx, node, k, 100) // indices in use, by puzzle hash and hint
+used, err := wallet.Discover(ctx, node, k, 100) // one past the highest used index, or 0
 
 // a coin found by puzzle hash or hint: what is it, and whose?
 parent, err := node.ParentSpend(ctx, r.Coin)
@@ -92,8 +101,15 @@ for _, c := range e.Changes {
 // messages and the like that need spends outside the bundle),
 // e.TimeLocks (heights, times and coin records it depends on; check them
 // with e.TimeLocks.Check), e.Signatures (and whether each is the wallet's)
-signed, err := sign.SpendBundle(ctx, bundle.CoinSpends, network.Mainnet, k)
 ```
+
+For a bundle built by a third party, compare the explanation with the
+intended payments and fee before signing. Check input coin records against
+the node and resolve any dependencies on other spends. For a complete
+bundle, `sim.Validate` checks reveal hashes, cost and conditions under
+the selected rules. Pass `sim.DontValidateSignature` to skip signature
+verification before signing. Relative time locks and whether coins exist
+or are already spent depend on the chain state.
 
 ## Sending a CAT
 
@@ -163,6 +179,7 @@ spends = append(spends, m.Spends...)
 
 // later: send it on, or add a URI to its metadata
 spend, next, err := nft.Transfer(wallet, m.NFT, receiver)
+// alternatively, update the original NFT's metadata
 spend, next, err = nft.UpdateMetadata(wallet, m.NFT, nft.MetaURI, "https://example.com/a.json")
 ```
 
@@ -209,19 +226,24 @@ spend := s.CoinSpend(coin)
 
 For a CAT, set `Hinted`, put `c.CreateCoin()` among `cat.Send`'s extra
 conditions, and use the `Spend` as the CAT's inner puzzle and solution.
+The sender can also call `Force` before expiry to pay the receiver
+immediately.
 
 ## Offers
 
 ```go
 // alice offers 300 mojos of a CAT for 0.05 XCH
 w := offer.Wallet{Layer: alice, XCH: xchCoins, CATs: catCoins}
-u, err := offer.Make(w, []offer.Amount{{offer.CAT(assetID), 300}},
-	[]offer.Amount{{offer.XCH, 50_000_000_000}}, fee)
+u, err := offer.Make(w, []offer.Amount{{Asset: offer.CAT(assetID), Amount: 300}},
+	[]offer.Amount{{Asset: offer.XCH, Amount: 50_000_000_000}}, fee)
 o, err := u.Sign(ctx, network.Mainnet, signer)
 text := o.Encode() // offer1...
 
-// bob takes it: a counter-offer, aggregated and completed, ready to push
+// bob decodes the offer, checks its terms, then takes it
 o, err = offer.Decode(text)
+offered, _, err := o.Offered()
+requested, err := o.RequestedAmounts()
+// compare offered and requested with the agreed amounts before accepting
 sb, err := offer.Accept(ctx, o, bobWallet, fee, network.Mainnet, bobSigner)
 ```
 
@@ -229,6 +251,10 @@ An NFT with royalties trades as the reference wallet trades it: its
 spend states the price, and the buyer pays the royalty through a
 settlement coin. `Make` and `Take` spend every coin of the given assets
 in the wallet; choosing those coins is up to the application.
+
+When calling `Complete` directly, check that every offered asset also
+appears in the aggregated offer's requests. Settlement coins for assets
+that appear only on the offered side are left unspent.
 
 ## Testing with the simulator
 
@@ -242,19 +268,19 @@ coin := s.Mint(wallet.PuzzleHash(), 1_000_000)
 
 spends, err := wallet.Send([]chia.Coin{coin}, payments, 0, wallet.PuzzleHash())
 bundle, err := sign.SpendBundle(ctx, spends, s.Network(), signer)
-status, err := s.PushTx(bundle) // rpc.StatusSuccess, or an *sim.Error
-if sim.ErrorCode(err) == sim.MintingCoin { … }
+status, err := s.PushTx(bundle) // rpc.StatusSuccess if admitted
 
 block := s.Farm() // the next block, from the mempool
 records := s.CoinRecordsByHint(wallet.PuzzleHash(), rpc.CoinQuery{})
 ```
 
-A bundle that waits for a height comes back `rpc.StatusPending` and joins
-the mempool once a block makes it valid.
+A bundle waiting for a future height, or blocked by a mempool conflict it
+cannot replace, returns `rpc.StatusPending` with the reason as an error.
+The simulator retries it after each block.
 
-`Sim.Handler` serves the simulator as a full node's RPC API, with the
-node's fields and error codes, so code written against `rpc.Client` runs
-unchanged:
+`Sim.Handler` serves coin queries, transaction submission and other
+supported full node RPC calls through `rpc.Client`. It also adds a
+`farm_block` endpoint for tests.
 
 ```go
 srv := httptest.NewServer(s.Handler())
@@ -262,14 +288,16 @@ node := rpc.New(srv.URL)
 records, err := node.CoinRecordsByHint(ctx, wallet.PuzzleHash(), rpc.CoinQuery{})
 err = node.Call(ctx, "farm_block", map[string]any{"blocks": 1}, nil)
 ```
- `sim.Validate` is the stateless
-check alone. The simulator follows mainnet's rules before hard fork 2;
-the mempool is never full, so it has no fee rules but replace-by-fee's,
-and it does not deduplicate spends or fast-forward singletons.
+
+`sim.Validate` runs the stateless checks. The simulator implements the
+rules before hard fork 2. Its unbounded mempool supports replace-by-fee
+and omits eviction, identical-spend deduplication and singleton
+fast-forwarding.
 
 ## How it is tested
 
-Puzzle execution uses [go-clvm](https://github.com/synthlike/go-clvm).
+Run the local suite with `go test ./...`. Puzzle execution uses
+[go-clvm](https://github.com/synthlike/go-clvm).
 
 The tests compare go-chia against chia-blockchain and chia_rs rather than
 against itself:
@@ -320,10 +348,8 @@ cargo run --manifest-path tools/clawback-vectors/Cargo.toml > puzzles/clawback/t
 ## Not covered
 
 - Keys: mnemonic passphrases, which chia does not use.
-- `wallet.Explain` sees a clawback only where the bundle creates it. It
-  reports what a bundle depends on, but does not check the bundle as a
-  node would (reveals, cost, every condition); `sim.Validate` does that
-  for a complete bundle.
+- `wallet.Explain` identifies clawbacks created by the bundle. Classify
+  an existing clawback using its parent spend and `wallet.Classify`.
 - Coin selection, fee choice and tracking pending transactions are up to
   the application; `rpc.Client.FeeEstimate` helps with fees.
 - There are no drivers yet for vaults, the original clawback, or the v1.0
