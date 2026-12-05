@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -67,6 +68,9 @@ func TestSpendBundleVectors(t *testing.T) {
 		if adds[i] != (Coin{want.Parent, want.PuzzleHash, want.Amount}) {
 			t.Errorf("addition %d = %+v", i, adds[i])
 		}
+	}
+	if out, _ := json.Marshal(SpendBundle{}); string(out) != `{"coin_spends":[],"aggregated_signature":"0xc0`+strings.Repeat("0", 190)+`"}` {
+		t.Errorf("empty bundle JSON = %s", out)
 	}
 	both := Aggregate(SpendBundle{CoinSpends: sb.CoinSpends[:1]}, SpendBundle{CoinSpends: sb.CoinSpends[1:], AggregatedSignature: sb.AggregatedSignature})
 	if both.ID() != sb.ID() {

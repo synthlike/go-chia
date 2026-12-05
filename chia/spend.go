@@ -3,6 +3,7 @@ package chia
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -33,6 +34,16 @@ func (cs CoinSpend) Conditions() (Program, uint64, error) {
 type SpendBundle struct {
 	CoinSpends          []CoinSpend   `json:"coin_spends"`
 	AggregatedSignature bls.Signature `json:"aggregated_signature"`
+}
+
+// MarshalJSON writes the bundle in the RPC's form, with coin_spends a
+// list even when empty.
+func (sb SpendBundle) MarshalJSON() ([]byte, error) {
+	type plain SpendBundle
+	if sb.CoinSpends == nil {
+		sb.CoinSpends = []CoinSpend{}
+	}
+	return json.Marshal(plain(sb))
 }
 
 // ID is the bundle's name, the hash of its streamable encoding.
