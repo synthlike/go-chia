@@ -1,0 +1,6 @@
+go-chia
+Copyright 2026 synthlike
+
+The compiled puzzles in puzzles/hex are from chia_puzzles
+(https://github.com/Chia-Network/chia_puzzles), Copyright Chia Network
+Inc., licensed under the Apache License 2.0.
