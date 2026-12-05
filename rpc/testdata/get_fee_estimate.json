@@ -1,0 +1,24 @@
+{
+ "current_fee_rate": 5,
+ "estimates": [
+  100000000,
+  100000000
+ ],
+ "fee_rate_last_block": 0.0,
+ "fees_last_block": 0,
+ "full_node_synced": true,
+ "last_block_cost": 0,
+ "last_peak_timestamp": 1796371824,
+ "last_tx_block_height": 9664638,
+ "mempool_fees": 4688512248,
+ "mempool_max_size": 110000000000,
+ "mempool_size": 100820881532,
+ "node_time_utc": 1796371894,
+ "num_spends": 50,
+ "peak_height": 9664640,
+ "success": true,
+ "target_times": [
+  60,
+  300
+ ]
+}

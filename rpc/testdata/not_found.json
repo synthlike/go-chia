@@ -1,0 +1,12 @@
+{
+ "error": "Coin record 0x0000000000000000000000000000000000000000000000000000000000000001 not found",
+ "structuredError": {
+  "code": "COIN_RECORD_NOT_FOUND",
+  "data": {
+   "name": "0000000000000000000000000000000000000000000000000000000000000001"
+  },
+  "message": "Coin record not found"
+ },
+ "success": false,
+ "traceback": null
+}

@@ -1,0 +1,15 @@
+{
+ "coin_record": {
+  "coin": {
+   "parent_coin_info": "0x0330c8e304278e99be8dee65ce0dc6ee967d0fd993b63654e573ace0b3d22978",
+   "puzzle_hash": "0xe50f19acffc067e5a7800ca480f163391ff10a070d0d195e1c93b6244939bfa3",
+   "amount": 700000000000
+  },
+  "coinbase": false,
+  "confirmed_block_index": 9531159,
+  "spent": true,
+  "spent_block_index": 9664602,
+  "timestamp": 1793872854
+ },
+ "success": true
+}
