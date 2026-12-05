@@ -10,6 +10,7 @@ import (
 	"github.com/synthlike/go-chia/conditions"
 	"github.com/synthlike/go-chia/offer"
 	"github.com/synthlike/go-chia/puzzles/cat"
+	"github.com/synthlike/go-chia/puzzles/did"
 	"github.com/synthlike/go-chia/puzzles/nft"
 	"github.com/synthlike/go-chia/puzzles/standard"
 	"github.com/synthlike/go-chia/rpc"
@@ -241,4 +242,111 @@ func TestTrades(t *testing.T) {
 			t.Fatalf("alice %d CAT %d XCH, bob %d CAT %d XCH", cats(aw, id), xch(aw), cats(bw, id), xch(bw))
 		}
 	})
+}
+
+// TestDID creates a DID, assigns an NFT to it, moves the DID and changes
+// its metadata, finding it by hint at each step, and sells the NFT, still
+// assigned to the DID, through an offer.
+func TestDID(t *testing.T) {
+	s := sim.New()
+	alice, bob, carol := newParty(11), newParty(12), newParty(13)
+	s.Mint(alice.PuzzleHash(), 10_000_000)
+	s.Mint(bob.PuzzleHash(), 10_000_000)
+	s.Farm()
+
+	// alice's DID, found as a wallet finds it: by hint, then the parent
+	findDID := func(p party) did.DID {
+		t.Helper()
+		for _, r := range s.CoinRecordsByHint(p.PuzzleHash(), rpc.CoinQuery{}) {
+			parent, _ := s.PuzzleAndSolution(r.Coin.ParentCoinInfo)
+			if d, err := did.FromParentSpend(parent, r.Coin); err == nil {
+				return d
+			}
+		}
+		t.Fatalf("no DID for %s", p.PuzzleHash())
+		return did.DID{}
+	}
+	coin := alice.wallet(t, s).XCH[0]
+	cr, err := did.Create(alice.Layer, coin, did.Metadata(did.Field{Key: "name", Value: "alice"}), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spends, err := alice.Send([]chia.Coin{coin}, nil, 0, alice.PuzzleHash(), cr.Conditions...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.sign(t, s, append(spends, cr.Spends...)))
+	d := findDID(alice)
+	if d.LauncherID != cr.DID.LauncherID {
+		t.Fatalf("found DID %s, want %s", d.LauncherID, cr.DID.LauncherID)
+	}
+
+	// alice mints an NFT and assigns it to her DID
+	coin = alice.wallet(t, s).XCH[0]
+	m, err := nft.Mint(alice.Layer, coin, nft.Metadata{DataURIs: []string{"https://example.com/d.png"}}.Program(),
+		&nft.Royalty{PuzzleHash: carol.PuzzleHash(), BasisPoints: 1000}, alice.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spends, err = alice.Send([]chia.Coin{coin}, nil, 0, alice.PuzzleHash(), m.Conditions...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.sign(t, s, append(spends, m.Spends...)))
+	approve, d, err := did.ApproveNFTs(alice.Layer, d, m.NFT.LauncherID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := findDID(alice).InnerPuzzleHash()
+	assign, _, err := nft.SetDID(alice.Layer, m.NFT, &d.LauncherID, &inner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.sign(t, s, []chia.CoinSpend{approve, assign}))
+	w := alice.wallet(t, s)
+	if len(w.NFTs) != 1 || w.NFTs[0].Ownership.Owner == nil || *w.NFTs[0].Ownership.Owner != d.LauncherID {
+		t.Fatalf("alice's NFTs: %+v", w.NFTs)
+	}
+	// without the DID's approval the assignment fails
+	bogus := chia.Bytes32{1}
+	unapproved, _, err := nft.SetDID(alice.Layer, w.NFTs[0], &bogus, &inner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PushTx(alice.sign(t, s, []chia.CoinSpend{unapproved})); err == nil {
+		t.Fatal("assigned an NFT to a DID without its approval")
+	}
+
+	// alice changes the DID's metadata, then gives it to bob
+	d = findDID(alice)
+	updates, d, err := did.UpdateMetadata(alice.Layer, d, did.Metadata(did.Field{Key: "name", Value: "alice 2"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.sign(t, s, updates))
+	if found := findDID(alice); !found.Metadata.Equal(d.Metadata) || found.Coin != d.Coin {
+		t.Fatalf("after the update: %+v", found)
+	}
+	transfer, _, err := did.Transfer(alice.Layer, d, bob.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.sign(t, s, []chia.CoinSpend{transfer}))
+	if found := findDID(bob); found.LauncherID != d.LauncherID || found.P2PuzzleHash != bob.PuzzleHash() {
+		t.Fatalf("bob's DID: %+v", found)
+	}
+
+	// alice sells the NFT, still assigned to the DID, for XCH; it arrives
+	// with no DID, and carol gets her 10%
+	n := alice.wallet(t, s).NFTs[0]
+	trade(t, s, alice, bob, []offer.Amount{{offer.NFT(n), 1}}, []offer.Amount{{offer.XCH, 50_000}}, 0, 0)
+	bw := bob.wallet(t, s)
+	if !owns(bw, n.LauncherID) || xch(carol.wallet(t, s)) != 5_000 {
+		t.Fatalf("bob's NFTs %+v, carol %d", bw.NFTs, xch(carol.wallet(t, s)))
+	}
+	for _, got := range bw.NFTs {
+		if got.LauncherID == n.LauncherID && got.Ownership.Owner != nil {
+			t.Errorf("the sold NFT still names DID %s", got.Ownership.Owner)
+		}
+	}
 }
