@@ -27,6 +27,9 @@ supplies (in-memory keys, an HSM, a remote service) signs.
 | `sign` | Finds the signatures a bundle needs, signs through a `Signer`, and verifies |
 | `rpc` | Client for the full node RPC API: coin records, spends, fee estimates, `push_tx` |
 
+Runnable programs for XCH payments and CAT issuance and transfers are in
+[examples](examples/README.md).
+
 ## Sending XCH
 
 ```go
