@@ -252,9 +252,10 @@ spend states the price, and the buyer pays the royalty through a
 settlement coin. `Make` and `Take` spend every coin of the given assets
 in the wallet; choosing those coins is up to the application.
 
-When calling `Complete` directly, check that every offered asset also
-appears in the aggregated offer's requests. Settlement coins for assets
-that appear only on the offered side are left unspent.
+`Complete` spends every settlement coin the offer leaves. Whatever is
+offered beyond what is requested, including all of an asset that is
+offered and not requested, goes to the puzzle hash it is given, without
+a memo.
 
 ## Testing with the simulator
 

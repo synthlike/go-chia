@@ -350,3 +350,52 @@ func TestDID(t *testing.T) {
 		}
 	}
 }
+
+// TestCompleteUnrequested completes an offer that gives assets and asks
+// for none of them: Complete sends all of each to the arbitrage puzzle
+// hash and leaves no settlement coin unspent.
+func TestCompleteUnrequested(t *testing.T) {
+	s := sim.New()
+	alice, bob := newParty(1), newParty(2)
+	s.Mint(alice.PuzzleHash(), 10_000_000)
+	s.Farm()
+	issued, err := cat.IssueGenesisByCoinID(alice.Layer, alice.wallet(t, s).XCH, 1000, 0, alice.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.sign(t, s, issued.Spends))
+	id := issued.AssetID
+
+	u, err := offer.Make(alice.wallet(t, s), []offer.Amount{{offer.XCH, 40_000}, {offer.CAT(id), 300}}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := u.Sign(context.Background(), s.Network(), alice.signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Complete(nil); err == nil {
+		t.Fatal("completed with what is left over and nowhere to send it")
+	}
+	ph := bob.PuzzleHash()
+	sb, err := o.Complete(&ph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, sb)
+	// what is left over is paid without a memo, so it has no hint
+	got := map[chia.Bytes32]uint64{}
+	for _, ph := range []chia.Bytes32{ph, cat.PuzzleHash(id, ph)} {
+		for _, r := range s.CoinRecordsByPuzzleHash(ph, rpc.CoinQuery{}) {
+			got[ph] += r.Coin.Amount
+		}
+	}
+	if got[ph] != 40_000 || got[cat.PuzzleHash(id, ph)] != 300 {
+		t.Fatalf("bob %d XCH %d CAT", got[ph], got[cat.PuzzleHash(id, ph)])
+	}
+	for _, a := range []offer.Asset{offer.XCH, offer.CAT(id)} {
+		if left := s.CoinRecordsByPuzzleHash(a.SettlementPuzzleHash(), rpc.CoinQuery{}); len(left) != 0 {
+			t.Errorf("unspent settlement coins of %s: %+v", a, left)
+		}
+	}
+}

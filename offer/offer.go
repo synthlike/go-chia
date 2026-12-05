@@ -503,12 +503,14 @@ func Aggregate(offers ...Offer) (Offer, error) {
 
 // Complete is the spend bundle that settles the offer, which must give
 // at least what it asks for of every asset: an offer aggregated with its
-// counter-offer. It spends each asset's settlement coins, the first with
-// the payments asked for. What is left of an asset, beyond what is asked
-// for, goes to arbitragePH, which may be nil if nothing is left. What is
-// left must fit in one coin, or Complete fails with ErrOutOfRange.
+// counter-offer. It spends every settlement coin the offer leaves, the
+// first of each asset with the payments asked for of it. What is left of
+// an asset, beyond what is asked for, goes to arbitragePH, which may be
+// nil if nothing is left; an asset that is offered and not asked for is
+// left over in full. What is left must fit in one coin, or Complete fails
+// with ErrOutOfRange.
 func (o Offer) Complete(arbitragePH *chia.Bytes32) (chia.SpendBundle, error) {
-	_, arb, err := o.arbitrage()
+	order, arb, err := o.arbitrage()
 	if err != nil {
 		return chia.SpendBundle{}, err
 	}
@@ -521,25 +523,29 @@ func (o Offer) Complete(arbitragePH *chia.Bytes32) (chia.SpendBundle, error) {
 	if err != nil {
 		return chia.SpendBundle{}, err
 	}
-	var spends []chia.CoinSpend
+	requested := map[chia.Bytes32][]Payment{}
 	for _, req := range o.Requested {
+		requested[req.Asset.ID] = append(requested[req.Asset.ID], req.Payments...)
+	}
+	var spends []chia.CoinSpend
+	for _, a := range order {
 		var offered []OfferedCoin
 		for _, c := range coins {
-			if c.Asset.ID == req.Asset.ID {
+			if c.Asset.ID == a.ID {
 				offered = append(offered, c)
 			}
 		}
-		payments := slices.Clone(req.Payments)
-		if left := arb[req.Asset.ID]; left.Sign() > 0 {
+		payments := slices.Clone(requested[a.ID])
+		if left := arb[a.ID]; left.Sign() > 0 {
 			if arbitragePH == nil {
-				return chia.SpendBundle{}, fmt.Errorf("offer: %s of %s is left over and there is no puzzle hash to send it to", left, req.Asset)
+				return chia.SpendBundle{}, fmt.Errorf("offer: %s of %s is left over and there is no puzzle hash to send it to", left, a)
 			}
 			if !left.IsUint64() {
-				return chia.SpendBundle{}, fmt.Errorf("%w: %s of %s is left over, more than one coin can hold", ErrOutOfRange, left, req.Asset)
+				return chia.SpendBundle{}, fmt.Errorf("%w: %s of %s is left over, more than one coin can hold", ErrOutOfRange, left, a)
 			}
 			payments = append(payments, Payment{Payment: standard.Payment{PuzzleHash: *arbitragePH, Amount: left.Uint64()}})
 		}
-		s, err := spendSettlement(req.Asset, offered, settlementSolution(payments))
+		s, err := spendSettlement(a, offered, settlementSolution(payments))
 		if err != nil {
 			return chia.SpendBundle{}, err
 		}
