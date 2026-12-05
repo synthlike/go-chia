@@ -1131,6 +1131,89 @@ def sim_vectors() -> None:
     write_gz("sim/testdata/validate.json.gz", {"height": height, "max_cost": max_cost, "corpora": corpora})
 
 
+def cat_singleton_vectors() -> None:
+    """CATs with the everything_with_singleton TAIL (CHIP-0040): an
+    issuance from XCH, a further issuance and a melt, each approved by a
+    singleton whose inner puzzle is key 0's standard puzzle."""
+    from chia_rs import AugSchemeMPL, CoinSpend
+
+    from chia.types.condition_opcodes import ConditionOpcode as Op
+    from chia.wallet.cat_wallet.cat_utils import CAT_MOD, SpendableCAT, construct_cat_puzzle, \
+        unsigned_spend_bundle_for_spendable_cats
+    from chia.wallet.lineage_proof import LineageProof
+    from chia.wallet.puzzles import singleton_top_layer_v1_1 as st
+    from chia.wallet.puzzles.p2_delegated_puzzle_or_hidden_puzzle import (
+        DEFAULT_HIDDEN_PUZZLE_HASH, calculate_synthetic_secret_key, puzzle_for_pk, solution_for_conditions)
+    from chia_puzzles_py.programs import EVERYTHING_WITH_SINGLETON
+
+    sk0 = AugSchemeMPL.key_gen(b"\x11" * 32)
+    synth0 = calculate_synthetic_secret_key(sk0, DEFAULT_HIDDEN_PUZZLE_HASH)
+    inner0 = puzzle_for_pk(sk0.get_g1())
+    ph0 = inner0.get_tree_hash()
+
+    # the singleton, a child of a singleton coin
+    launcher_id = b32()
+    full_ph = st.puzzle_hash_for_singleton(launcher_id, ph0)
+    parent = Coin(b32(), full_ph, uint64(1))
+    single = Coin(parent.name(), full_ph, uint64(1))
+    lineage = LineageProof(parent.parent_coin_info, ph0, uint64(1))
+
+    def approve(delta, cat_coin):
+        sol = st.solution_for_singleton(lineage, uint64(1), solution_for_conditions(
+            [[Op.CREATE_COIN, ph0, 1, [ph0]], [Op.SEND_MESSAGE, 0b010111, delta, cat_coin.name()]]))
+        return CoinSpend(single, sp(st.puzzle_for_singleton(launcher_id, inner0)), sp(sol))
+
+    struct_hash = Program.to((st.SINGLETON_MOD_HASH, (launcher_id, st.SINGLETON_LAUNCHER_HASH))).get_tree_hash()
+    out = {"launcher_id": launcher_id.hex(), "singleton_parent": coin_json(parent), "cases": []}
+    for nonce in [b"", b"\x01"]:
+        tail = Program.from_bytes(EVERYTHING_WITH_SINGLETON).curry(st.SINGLETON_MOD_HASH, struct_hash, nonce)
+        asset = tail.get_tree_hash()
+        run_tail = [Op.CREATE_COIN, None, -113, tail, [ph0]]
+        cat_ph = construct_cat_puzzle(CAT_MOD, asset, inner0).get_tree_hash()
+
+        # issuance: what cat.issue builds, as in cat_vectors
+        xch = Coin(b32(), ph0, uint64(10000))
+        xch_conds = [[Op.CREATE_COIN, cat_ph, 1000], [Op.CREATE_COIN, ph0, 8990], [Op.RESERVE_FEE, 10]]
+        eve = Coin(xch.name(), cat_ph, uint64(1000))
+        inner_sol = solution_for_conditions([[Op.CREATE_COIN, ph0, 1000, [ph0]], run_tail])
+        cat_spends = unsigned_spend_bundle_for_spendable_cats(
+            CAT_MOD, [SpendableCAT(eve, asset, inner0, inner_sol, lineage_proof=LineageProof())]).coin_spends
+        spends = [CoinSpend(xch, sp(inner0), sp(solution_for_conditions(xch_conds)))] + list(cat_spends)
+        issue = sign_bundle(spends + [approve(0, eve)], [synth0])
+
+        # a coin of the CAT whose parent was one too
+        cat_parent = Coin(b32(), cat_ph, uint64(1000))
+        coin = Coin(cat_parent.name(), cat_ph, uint64(1000))
+        cat_lineage = LineageProof(cat_parent.parent_coin_info, ph0, uint64(1000))
+
+        def change(delta, extra):
+            sol = solution_for_conditions([[Op.CREATE_COIN, ph0, 1000 + delta, [ph0]], run_tail])
+            cs = unsigned_spend_bundle_for_spendable_cats(CAT_MOD, [SpendableCAT(
+                coin, asset, inner0, sol, lineage_proof=cat_lineage, extra_delta=delta)]).coin_spends
+            return list(cs) + [approve(delta, coin)] + extra
+
+        # issuing 500 more takes 500 mojos from an XCH coin
+        more_xch = Coin(b32(), ph0, uint64(10000))
+        more = sign_bundle(change(500, [CoinSpend(more_xch, sp(inner0), sp(solution_for_conditions(
+            [[Op.CREATE_COIN, ph0, 9500]])))]), [synth0])
+        # melting 300 leaves them to the farmer
+        melt = sign_bundle(change(-300, []), [synth0])
+        # the singleton approving another amount
+        try:
+            sign_bundle(list(unsigned_spend_bundle_for_spendable_cats(CAT_MOD, [SpendableCAT(
+                coin, asset, inner0, solution_for_conditions([[Op.CREATE_COIN, ph0, 700, [ph0]], run_tail]),
+                lineage_proof=cat_lineage, extra_delta=-300)]).coin_spends) + [approve(-200, coin)], [synth0])
+            raise AssertionError("a mismatched approval validated")
+        except ValueError:
+            pass
+        out["cases"].append({
+            "nonce": nonce.hex(), "asset_id": asset.hex(), "xch_coin": coin_json(xch), "issue": bytes(issue).hex(),
+            "cat_parent": coin_json(cat_parent), "more_xch_coin": coin_json(more_xch),
+            "issue_more": bytes(more).hex(), "melt": bytes(melt).hex(),
+        })
+    write("puzzles/cat/testdata/singleton_tail.json", out)
+
+
 chia_vectors()
 bls_vectors()
 spend_bundle_vectors()
@@ -1148,3 +1231,4 @@ did_vectors()
 sim_codes()
 sim_vectors()
 sim_timelock_vectors()
+cat_singleton_vectors()
