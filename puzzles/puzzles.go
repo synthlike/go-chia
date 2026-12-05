@@ -66,4 +66,23 @@ var (
 	// SettlementPayments is the puzzle offers pay through.
 	SettlementPayments     = load("settlement_payments")
 	SettlementPaymentsHash = chia.MustBytes32("cfbfdeed5c4ca2de3d0bf520b9cb4bb7743a359bd2e6a188d19ce7dffc21d3e7")
+
+	// NFTStateLayer holds an NFT's metadata and the hash of the puzzle
+	// that may update it.
+	NFTStateLayer     = load("nft_state_layer")
+	NFTStateLayerHash = chia.MustBytes32("a04d9f57764f54a43e4030befb4d80026e870519aaa66334aef8304f5d0393c2")
+
+	// NFTOwnershipLayer holds an NFT's owner (a DID, or none) and the
+	// transfer program that runs when the owner changes.
+	NFTOwnershipLayer     = load("nft_ownership_layer")
+	NFTOwnershipLayerHash = chia.MustBytes32("c5abea79afaa001b5427dfa0c8cf42ca6f38f5841b78f9b3c252733eb2de2726")
+
+	// NFTRoyaltyTransferProgram is the standard transfer program: it
+	// requires a royalty for every trade price an NFT is sold at.
+	NFTRoyaltyTransferProgram     = load("nft_ownership_transfer_program_one_way_claim_with_royalties")
+	NFTRoyaltyTransferProgramHash = chia.MustBytes32("025dee0fb1e9fa110302a7e9bfb6e381ca09618e2778b0184fa5c6b275cfce1f")
+
+	// NFTMetadataUpdater is the default metadata updater: it adds URIs.
+	NFTMetadataUpdater     = load("nft_metadata_updater_default")
+	NFTMetadataUpdaterHash = chia.MustBytes32("fe8a4b4e27a2e29a4d3fc7ce9d527adbcaccbab6ada3903ccf3ba9a769d2d78b")
 )
