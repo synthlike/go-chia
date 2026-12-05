@@ -120,7 +120,19 @@ records := s.CoinRecordsByHint(wallet.PuzzleHash(), rpc.CoinQuery{})
 ```
 
 A bundle that waits for a height comes back `rpc.StatusPending` and joins
-the mempool once a block makes it valid. `sim.Validate` is the stateless
+the mempool once a block makes it valid.
+
+`Sim.Handler` serves the simulator as a full node's RPC API, with the
+node's fields and error codes, so code written against `rpc.Client` runs
+unchanged:
+
+```go
+srv := httptest.NewServer(s.Handler())
+node := rpc.New(srv.URL)
+records, err := node.CoinRecordsByHint(ctx, wallet.PuzzleHash(), rpc.CoinQuery{})
+err = node.Call(ctx, "farm_block", map[string]any{"blocks": 1}, nil)
+```
+ `sim.Validate` is the stateless
 check alone. The simulator follows mainnet's rules before hard fork 2;
 the mempool is never full, so it has no fee rules but replace-by-fee's,
 and it does not deduplicate spends or fast-forward singletons.

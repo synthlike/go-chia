@@ -2,7 +2,8 @@
 // full node's mempool does, so drivers can be tested without a node.
 //
 // Sim holds the coin set and a mempool: Mint creates coins, PushTx offers
-// a bundle to the mempool, and Farm makes the next block.
+// a bundle to the mempool, and Farm makes the next block. Handler serves
+// it as a full node's RPC API, for rpc.Client.
 //
 // Validate is the stateless part, a port of chia_rs's
 // validate_clvm_and_signature: it runs each puzzle, parses and checks the
