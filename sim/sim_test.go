@@ -1,0 +1,307 @@
+package sim
+
+import (
+	"context"
+	"errors"
+	"math/big"
+	"testing"
+
+	"github.com/synthlike/go-chia/bls"
+	"github.com/synthlike/go-chia/chia"
+	"github.com/synthlike/go-chia/conditions"
+	"github.com/synthlike/go-chia/puzzles/cat"
+	"github.com/synthlike/go-chia/puzzles/singleton"
+	"github.com/synthlike/go-chia/puzzles/standard"
+	"github.com/synthlike/go-chia/rpc"
+	"github.com/synthlike/go-chia/sign"
+)
+
+type wallet struct {
+	standard.Layer
+	signer *sign.KeySigner
+}
+
+func newWallet(n int64) wallet {
+	sk := bls.SecretKeyFromInt(big.NewInt(n))
+	return wallet{standard.New(sk.PublicKey()), sign.NewKeySigner(standard.SyntheticSecretKey(sk))}
+}
+
+func (w wallet) bundle(t *testing.T, s *Sim, spends []chia.CoinSpend) chia.SpendBundle {
+	t.Helper()
+	sb, err := sign.SpendBundle(context.Background(), spends, s.Network(), w.signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sb
+}
+
+func push(t *testing.T, s *Sim, sb chia.SpendBundle) {
+	t.Helper()
+	if status, err := s.PushTx(sb); err != nil || status != rpc.StatusSuccess {
+		t.Fatalf("PushTx: %q, %v", status, err)
+	}
+}
+
+func wantCode(t *testing.T, err error, c Code) {
+	t.Helper()
+	if !errors.Is(err, &Error{Code: c}) {
+		t.Fatalf("got %v, want %s", err, c)
+	}
+}
+
+func unspent(t *testing.T, s *Sim, c chia.Coin) rpc.CoinRecord {
+	t.Helper()
+	r, ok := s.CoinRecord(c.ID())
+	if !ok || r.Spent || r.Coin != c {
+		t.Fatalf("coin %s: %+v, %v; want it unspent", c.ID(), r, ok)
+	}
+	return r
+}
+
+func TestSendXCH(t *testing.T) {
+	s := New()
+	alice, bob := newWallet(1), newWallet(2)
+	coin := s.Mint(alice.PuzzleHash(), 10_000)
+	spends, err := alice.Send([]chia.Coin{coin}, []standard.Payment{{PuzzleHash: bob.PuzzleHash(), Amount: 3000}}, 100, alice.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := alice.bundle(t, s, spends)
+	push(t, s, sb)
+	push(t, s, sb) // again: already in the mempool
+	if n := len(s.Mempool()); n != 1 {
+		t.Fatalf("%d mempool items", n)
+	}
+	if got := s.CoinRecordsByPuzzleHash(bob.PuzzleHash(), rpc.CoinQuery{}); len(got) != 0 {
+		t.Fatalf("bob has coins before a block: %v", got)
+	}
+
+	b := s.Farm()
+	if b.Height != 10_000_001 || b.Timestamp != 1_800_000_052 || len(b.Bundles) != 1 || len(b.Removals) != 1 || len(b.Additions) != 2 {
+		t.Fatalf("block %+v", b)
+	}
+	if len(s.Mempool()) != 0 {
+		t.Fatal("the mempool kept the farmed bundle")
+	}
+	got := s.CoinRecordsByPuzzleHash(bob.PuzzleHash(), rpc.CoinQuery{})
+	if len(got) != 1 || got[0].Coin.Amount != 3000 || got[0].ConfirmedBlockIndex != b.Height || got[0].Timestamp != b.Timestamp {
+		t.Fatalf("bob's coins: %+v", got)
+	}
+	change := s.CoinRecordsByPuzzleHash(alice.PuzzleHash(), rpc.CoinQuery{})
+	if len(change) != 1 || change[0].Coin.Amount != 10_000-3000-100 {
+		t.Fatalf("alice's coins: %+v", change)
+	}
+	r, _ := s.CoinRecord(coin.ID())
+	if !r.Spent || r.SpentBlockIndex != b.Height {
+		t.Fatalf("spent coin: %+v", r)
+	}
+	if n := len(s.CoinRecordsByPuzzleHash(alice.PuzzleHash(), rpc.CoinQuery{IncludeSpent: true})); n != 2 {
+		t.Fatalf("%d of alice's coins including spent ones", n)
+	}
+	if spend, ok := s.PuzzleAndSolution(coin.ID()); !ok || spend.Coin != coin {
+		t.Fatalf("puzzle and solution: %v", ok)
+	}
+
+	_, err = s.PushTx(sb)
+	wantCode(t, err, DoubleSpend)
+}
+
+func TestRejections(t *testing.T) {
+	s := New()
+	alice := newWallet(1)
+	coin := s.Mint(alice.PuzzleHash(), 1000)
+
+	_, err := s.PushTx(chia.SpendBundle{})
+	wantCode(t, err, InvalidSpendBundle)
+
+	ghost := chia.Coin{PuzzleHash: alice.PuzzleHash(), Amount: 5}
+	_, err = s.PushTx(alice.bundle(t, s, []chia.CoinSpend{alice.Spend(ghost)}))
+	wantCode(t, err, UnknownUnspent)
+
+	spends, _ := alice.Send([]chia.Coin{coin}, nil, 0, alice.PuzzleHash())
+	unsigned := chia.SpendBundle{CoinSpends: spends}
+	_, err = s.PushTx(unsigned)
+	wantCode(t, err, BadAggregateSignature)
+
+	spends = []chia.CoinSpend{alice.Spend(coin, conditions.CreateCoin(alice.PuzzleHash(), 2000))}
+	_, err = s.PushTx(alice.bundle(t, s, spends))
+	wantCode(t, err, MintingCoin)
+
+	spends = []chia.CoinSpend{alice.Spend(coin, conditions.AssertSecondsRelative(60))}
+	_, err = s.PushTx(alice.bundle(t, s, spends))
+	wantCode(t, err, AssertSecondsRelativeFailed)
+}
+
+func TestReplaceByFee(t *testing.T) {
+	s := New()
+	alice := newWallet(1)
+	coin := s.Mint(alice.PuzzleHash(), 1_000_000_000)
+	withFee := func(fee uint64) chia.SpendBundle {
+		spends, err := alice.Send([]chia.Coin{coin}, nil, fee, alice.PuzzleHash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return alice.bundle(t, s, spends)
+	}
+	push(t, s, withFee(0))
+	// the same coin, without paying MinFeeIncrease more: kept aside
+	status, err := s.PushTx(withFee(MinFeeIncrease - 1))
+	wantCode(t, err, MempoolConflict)
+	if status != rpc.StatusPending || len(s.Pending()) != 1 {
+		t.Fatalf("status %q, %d pending", status, len(s.Pending()))
+	}
+	// enough more: replaces the first
+	bump := withFee(MinFeeIncrease)
+	push(t, s, bump)
+	if m := s.Mempool(); len(m) != 1 || m[0].ID() != bump.ID() {
+		t.Fatal("the bump did not replace the first bundle")
+	}
+	b := s.Farm()
+	if len(b.Bundles) != 1 || b.Bundles[0].ID() != bump.ID() {
+		t.Fatal("the block does not hold the bump")
+	}
+	// the pending conflict is retried and dropped: its coin is spent
+	if len(s.Pending()) != 0 || len(s.Mempool()) != 0 {
+		t.Fatalf("%d pending, %d in the mempool", len(s.Pending()), len(s.Mempool()))
+	}
+}
+
+func TestHeightLock(t *testing.T) {
+	s := New()
+	alice, bob := newWallet(1), newWallet(2)
+	coin := s.Mint(alice.PuzzleHash(), 1000)
+	spends, _ := alice.Send([]chia.Coin{coin}, []standard.Payment{{PuzzleHash: bob.PuzzleHash(), Amount: 1000}}, 0,
+		alice.PuzzleHash(), conditions.AssertHeightRelative(3))
+	status, err := s.PushTx(alice.bundle(t, s, spends))
+	wantCode(t, err, AssertHeightRelativeFailed)
+	if status != rpc.StatusPending {
+		t.Fatalf("status %q", status)
+	}
+	s.FarmBlocks(2)
+	if len(s.Mempool()) != 0 {
+		t.Fatal("the bundle joined the mempool two blocks after its coin")
+	}
+	s.Farm() // the peak is now three blocks after the coin's
+	if len(s.Mempool()) != 1 || len(s.Pending()) != 0 {
+		t.Fatal("the bundle did not move to the mempool")
+	}
+	b := s.Farm()
+	if len(b.Bundles) != 1 || len(s.CoinRecordsByPuzzleHash(bob.PuzzleHash(), rpc.CoinQuery{})) != 1 {
+		t.Fatal("the bundle was not farmed")
+	}
+}
+
+// TestEphemeral spends a coin in the bundle that creates it, with the
+// anyone-can-spend puzzle 1.
+func TestEphemeral(t *testing.T) {
+	s := New()
+	acs := chia.Uint(1)
+	ph := acs.TreeHash()
+	a := s.Mint(ph, 10)
+	b := chia.Coin{ParentCoinInfo: a.ID(), PuzzleHash: ph, Amount: 10}
+	dest := chia.Bytes32{1}
+	sb := chia.SpendBundle{CoinSpends: []chia.CoinSpend{
+		chia.NewCoinSpend(a, acs, conditions.Program(conditions.CreateCoin(ph, 10))),
+		chia.NewCoinSpend(b, acs, conditions.Program(conditions.CreateCoin(dest, 10), conditions.New(conditions.AssertEphemeralOp))),
+	}}
+	push(t, s, sb)
+	blk := s.Farm()
+	r, ok := s.CoinRecord(b.ID())
+	if !ok || !r.Spent || r.ConfirmedBlockIndex != blk.Height || r.SpentBlockIndex != blk.Height {
+		t.Fatalf("ephemeral coin: %+v", r)
+	}
+	unspent(t, s, chia.Coin{ParentCoinInfo: b.ID(), PuzzleHash: dest, Amount: 10})
+
+	// a relative time lock on an ephemeral coin
+	c := s.Mint(ph, 10)
+	d := chia.Coin{ParentCoinInfo: c.ID(), PuzzleHash: ph, Amount: 10}
+	_, err := s.PushTx(chia.SpendBundle{CoinSpends: []chia.CoinSpend{
+		chia.NewCoinSpend(c, acs, conditions.Program(conditions.CreateCoin(ph, 10))),
+		chia.NewCoinSpend(d, acs, conditions.Program(conditions.AssertHeightRelative(0))),
+	}})
+	wantCode(t, err, EphemeralRelativeCondition)
+}
+
+func TestCAT(t *testing.T) {
+	s := New()
+	alice, bob := newWallet(1), newWallet(2)
+	xch := s.Mint(alice.PuzzleHash(), 1_000_000)
+	issued, err := cat.IssueGenesisByCoinID(alice.Layer, []chia.Coin{xch}, 1000, 0, alice.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.bundle(t, s, issued.Spends))
+	s.Farm()
+
+	// find the CAT as a wallet would: by hint, then the parent's spend
+	cats := func(w wallet) []cat.Cat {
+		var out []cat.Cat
+		for _, r := range s.CoinRecordsByHint(w.PuzzleHash(), rpc.CoinQuery{}) {
+			parent, ok := s.PuzzleAndSolution(r.Coin.ParentCoinInfo)
+			if !ok {
+				t.Fatalf("no spend for the parent of %s", r.Coin.ID())
+			}
+			c, err := cat.FromParentSpend(parent, r.Coin)
+			if err != nil || c.AssetID != issued.AssetID {
+				continue
+			}
+			out = append(out, c)
+		}
+		return out
+	}
+	mine := cats(alice)
+	if len(mine) != 1 || mine[0].Coin.Amount != 1000 {
+		t.Fatalf("alice's CATs: %+v", mine)
+	}
+	spends, err := cat.Send(alice.Layer, mine, []standard.Payment{standard.Hinted(bob.PuzzleHash(), 300)}, alice.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.bundle(t, s, spends))
+	s.Farm()
+	if got := cats(bob); len(got) != 1 || got[0].Coin.Amount != 300 {
+		t.Fatalf("bob's CATs: %+v", got)
+	}
+	if got := cats(alice); len(got) != 1 || got[0].Coin.Amount != 700 {
+		t.Fatalf("alice's CATs: %+v", got)
+	}
+}
+
+func TestSingleton(t *testing.T) {
+	s := New()
+	alice := newWallet(1)
+	xch := s.Mint(alice.PuzzleHash(), 1_000_000)
+	l, err := singleton.Launch(xch, alice.PuzzleHash(), 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spends, err := alice.Send([]chia.Coin{xch}, nil, 0, alice.PuzzleHash(), l.Conditions...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.bundle(t, s, append(spends, l.LauncherSpend)))
+	s.Farm()
+	unspent(t, s, l.Singleton.Coin)
+
+	// collect a payment to the singleton while spending it to its owner
+	p2 := s.Mint(singleton.P2PuzzleHash(l.Singleton.LauncherID), 5000)
+	claim, conds := singleton.ClaimP2(l.Singleton, p2)
+	inner := standard.Solution(append([]conditions.Condition{
+		conditions.CreateCoin(alice.PuzzleHash(), 1),
+		conditions.CreateCoin(alice.PuzzleHash(), 5000),
+	}, conds...)...)
+	spend, err := singleton.Spend(l.Singleton, alice.Puzzle(), inner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(t, s, alice.bundle(t, s, []chia.CoinSpend{spend, claim}))
+	s.Farm()
+	next, err := singleton.Next(spend, chia.Bytes32{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unspent(t, s, next.Coin)
+	if r, _ := s.CoinRecord(p2.ID()); !r.Spent {
+		t.Fatal("the payment to the singleton is unspent")
+	}
+}

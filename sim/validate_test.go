@@ -2,11 +2,9 @@ package sim
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"testing"
 
@@ -109,19 +107,8 @@ func (r result) summary() string {
 }
 
 func TestValidateAgainstChiaRS(t *testing.T) {
-	f, err := os.Open("testdata/validate.json.gz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	z, err := gzip.NewReader(f)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var c corpus
-	if err := json.NewDecoder(z).Decode(&c); err != nil {
-		t.Fatal(err)
-	}
+	readTestdata(t, "validate.json.gz", &c)
 	modes := map[string]Flags{"mempool": MainnetForks.Flags(c.Height) | MempoolMode, "consensus": MainnetForks.Flags(c.Height)}
 	for _, cp := range c.Corpora {
 		t.Run(cp.Name, func(t *testing.T) {
