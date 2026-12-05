@@ -37,6 +37,8 @@ func TestHashes(t *testing.T) {
 		"NFT_OWNERSHIP_TRANSFER_PROGRAM_ONE_WAY_CLAIM_WITH_ROYALTIES": {NFTRoyaltyTransferProgram, NFTRoyaltyTransferProgramHash},
 		"NFT_METADATA_UPDATER_DEFAULT":                                {NFTMetadataUpdater, NFTMetadataUpdaterHash},
 		"DID_INNERPUZ":                                                {DIDInnerPuzzle, DIDInnerPuzzleHash},
+		"P2_1_OF_N":                                                   {P2OneOfN, P2OneOfNHash},
+		"AUGMENTED_CONDITION":                                         {AugmentedCondition, AugmentedConditionHash},
 	}
 	if len(cases) != len(want) {
 		t.Errorf("%d puzzles, %d hashes", len(cases), len(want))
