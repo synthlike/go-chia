@@ -98,6 +98,11 @@ func TestVectors(t *testing.T) {
 		if h(Wallet(master, w.Index)) != w.Hardened || h(u) != w.Unhardened || hex.EncodeToString(pkb[:]) != w.UnhardenedPK {
 			t.Fatalf("wallet key %d differs", w.Index)
 		}
+		if !WalletIntermediate(master).DeriveHardened(w.Index).Equal(Wallet(master, w.Index)) ||
+			!WalletIntermediateUnhardened(master).DeriveUnhardened(w.Index).Equal(u) ||
+			!WalletIntermediatePublicKey(master.PublicKey()).DeriveUnhardened(w.Index).Equal(pk) {
+			t.Errorf("wallet key %d differs from its intermediate's child", w.Index)
+		}
 		ph := standard.New(pk).PuzzleHash()
 		addr := address.Encode(ph, "xch")
 		if hex.EncodeToString(ph[:]) != w.PuzzleHash || addr != w.Address {

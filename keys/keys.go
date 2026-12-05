@@ -182,6 +182,26 @@ const (
 	usePoolAuth       = 6
 )
 
+// WalletIntermediate is the parent of the hardened wallet keys,
+// m/12381/8444/2: its DeriveHardened(index) is Wallet(master, index).
+// Deriving many wallet keys from it saves deriving the path each time.
+func WalletIntermediate(master bls.SecretKey) bls.SecretKey {
+	return derive(master, purpose, coinType, useWallet)
+}
+
+// WalletIntermediateUnhardened is the parent of the unhardened wallet
+// keys: its DeriveUnhardened(index) is WalletUnhardened(master, index).
+func WalletIntermediateUnhardened(master bls.SecretKey) bls.SecretKey {
+	return deriveUnhardened(master, purpose, coinType, useWallet)
+}
+
+// WalletIntermediatePublicKey is the public key of
+// WalletIntermediateUnhardened, from the master public key: its
+// DeriveUnhardened(index) is WalletPublicKey(master, index).
+func WalletIntermediatePublicKey(master bls.PublicKey) bls.PublicKey {
+	return derivePublic(master, purpose, coinType, useWallet)
+}
+
 // Wallet is the hardened wallet key at index, m/12381/8444/2/index. Chia
 // wallets look for coins of both kinds; the unhardened keys are the
 // usual ones.
