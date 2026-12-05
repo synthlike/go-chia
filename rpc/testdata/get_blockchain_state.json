@@ -1,0 +1,56 @@
+{
+ "blockchain_state": {
+  "average_block_time": 18,
+  "block_max_cost": 11000000000,
+  "difficulty": 2416,
+  "genesis_challenge_initialized": true,
+  "mempool_cost": 107476435381,
+  "mempool_fees": 3332753723,
+  "mempool_max_total_cost": 110000000000,
+  "mempool_min_fees": {
+   "cost_5000000": 0
+  },
+  "mempool_size": 45,
+  "node_id": "1a7433ec88df501b319454c775347e7ea28807db2955b4d88985c686beb71ee0",
+  "peak": {
+   "challenge_block_info_hash": "0x373faa0fdf37b027fe02c349e26f30efbd3a548084ccf88d61dbb5be0f55da98",
+   "challenge_vdf_output": {
+    "data": "0x00005adc0a218242af1be67c7d6c6c119a4b9e80f512579b2c0e09e40acc2ab492b3dd94ad31b9ad4f14967b285446965af6e344c446c15c21205ef4cc1fc226392cc181e738291ab61b9969d64b1e0a5109b467456755687670027b9825e671c5300100"
+   },
+   "deficit": 0,
+   "farmer_puzzle_hash": "0x7b116e62f22aaf6fabe06be18e63b626ad767a080121207ab85366473e20a3ad",
+   "fees": null,
+   "finished_challenge_slot_hashes": null,
+   "finished_infused_challenge_slot_hashes": null,
+   "finished_reward_slot_hashes": null,
+   "header_hash": "0x9db7ad55b454a3b19722399650973b31878b40e925123ddbfaa8868e8ece4415",
+   "height": 9664633,
+   "infused_challenge_vdf_output": {
+    "data": "0x03009ad5b630145bf67e7fb06ad0baf4fe76e871c56c324606ab08b6eba9d47a70ff007f66a8cc189eaeeecbaefa7bba6ba6a52dbb0ff19a95d314dcf4ed810b7b1767287ad6ad6858301952c5d9c812aa49dc051c430e183f789d001293694aab0a0100"
+   },
+   "overflow": false,
+   "pool_puzzle_hash": "0xab14af9c3ed5eebe19d2ca15586bac0b85dabd3c640055bee1685e466a348adc",
+   "prev_hash": "0x30bdc8afe47ecebc92e9305cbbb5b6b2501efd3aafd139d757a26d853c98b0a7",
+   "prev_transaction_block_hash": null,
+   "prev_transaction_block_height": 9664629,
+   "required_iters": 8755156,
+   "reward_claims_incorporated": null,
+   "reward_infusion_new_challenge": "0x55cc76cb3db1a89265184452fddffdd73d809e61a02ca2450040537018ce81e5",
+   "signage_point_index": 56,
+   "sub_epoch_summary_included": null,
+   "sub_slot_iters": 583008256,
+   "timestamp": null,
+   "total_iters": 113787223840724,
+   "weight": 57080393120
+  },
+  "space": 3929926714455906304,
+  "sub_slot_iters": 583008256,
+  "sync": {
+   "sync_mode": false,
+   "sync_progress_height": 0,
+   "sync_tip_height": 0,
+   "synced": true
+  }
+ },
+ "success": true
+}
