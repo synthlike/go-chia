@@ -83,7 +83,11 @@ func TestLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Launch's CREATE_COIN goes before the change, as a payment would
+	if adds, err := (chia.SpendBundle{CoinSpends: xch}).Additions(); err != nil || len(adds) != 2 || adds[0].Amount != 9989 {
+		t.Errorf("launch additions %+v, %v", adds, err)
+	}
+	// chia-blockchain puts Launch's CREATE_COIN before the change, as a
+	// payment would
 	xch[0] = owner0.Spend(v.XCHCoin, l.Conditions[0], conditions.CreateCoin(owner0.PuzzleHash(), 9989),
 		conditions.ReserveFee(10), l.Conditions[1])
 	if got := signed(t, append(xch, l.LauncherSpend), synth0); got != v.Launch {
