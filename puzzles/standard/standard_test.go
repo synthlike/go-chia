@@ -10,6 +10,7 @@ import (
 
 	"github.com/synthlike/go-chia/bls"
 	"github.com/synthlike/go-chia/chia"
+	"github.com/synthlike/go-chia/conditions"
 	"github.com/synthlike/go-chia/network"
 	"github.com/synthlike/go-chia/sign"
 )
@@ -113,6 +114,15 @@ func TestSend(t *testing.T) {
 	}
 	if _, err := l.Send(v.Coins, []Payment{{PuzzleHash: v.Keys[1].PuzzleHash, Amount: 1500}}, 1, l.PuzzleHash()); err == nil {
 		t.Error("overspending accepted")
+	}
+	// a CREATE_COIN among the extra conditions comes out of the change
+	spends, err = l.Send(v.Coins, nil, 100, l.PuzzleHash(), conditions.CreateCoin(v.Keys[1].PuzzleHash, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	adds, err = chia.SpendBundle{CoinSpends: spends}.Additions()
+	if err != nil || len(adds) != 2 || adds[0].Amount != 1500-100-7 || adds[1].Amount != 7 {
+		t.Errorf("additions with an extra CREATE_COIN %+v, %v", adds, err)
 	}
 	other := New(secretKey(t, v.Keys[1].SK).PublicKey())
 	if _, err := other.Send(v.Coins, nil, 0, l.PuzzleHash()); err == nil {

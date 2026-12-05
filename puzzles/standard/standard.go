@@ -123,7 +123,8 @@ func Hinted(ph chia.Bytes32, amount uint64) Payment {
 // leave fee for the farmer, and send what is left to change. The first
 // coin creates the outputs and outputs the extra conditions, such as an
 // announcement assertion that ties the spend to others; the other coins
-// require it to be spent with them.
+// require it to be spent with them. CREATE_COINs among the extra
+// conditions are paid for like payments.
 func (l Layer) Send(coins []chia.Coin, payments []Payment, fee uint64, change chia.Bytes32, extra ...conditions.Condition) ([]chia.CoinSpend, error) {
 	if len(coins) == 0 {
 		return nil, errors.New("standard: no coins to spend")
@@ -140,6 +141,11 @@ func (l Layer) Send(coins []chia.Coin, payments []Payment, fee uint64, change ch
 	for _, p := range payments {
 		out.Add(&out, new(big.Int).SetUint64(p.Amount))
 		conds = append(conds, conditions.CreateCoin(p.PuzzleHash, p.Amount, p.Memos...))
+	}
+	for _, c := range extra {
+		if cc, ok := c.AsCreateCoin(); ok {
+			out.Add(&out, new(big.Int).SetUint64(cc.Amount))
+		}
 	}
 	out.Add(&out, new(big.Int).SetUint64(fee))
 	left := new(big.Int).Sub(&in, &out)
