@@ -2,8 +2,8 @@
 
 A Go library for building and signing Chia transactions: coins, spend
 bundles, BLS signatures, conditions, addresses, and drivers for the
-standard wallet puzzle, CATs, singletons, NFTs, DIDs and offers, with a
-client for the full node RPC API.
+standard wallet puzzle, CATs, singletons, NFTs, DIDs, clawbacks and
+offers, with a client for the full node RPC API.
 
 It is meant for server applications that hold existing keys and talk to
 a full node, such as a hosted endpoint like [coinset.org](https://www.coinset.org).
@@ -25,6 +25,7 @@ supplies (in-memory keys, an HSM, a remote service) signs.
 | `puzzles/cat` | CAT2: puzzle hashes, lineage proofs from the parent spend, ring spends, sending, and issuing with the genesis_by_coin_id and everything_with_signature TAILs |
 | `puzzles/singleton` | singleton_top_layer v1.1: launching, spending, following, melting, and p2_singleton claims |
 | `puzzles/nft` | NFT1: minting, transfers, metadata updates, royalties, assigning to a DID, and following an NFT from its parent's spend |
+| `puzzles/clawback` | Clawback v2 (CHIP-0044): payments the sender can claw back until a deadline, for XCH and CATs |
 | `puzzles/did` | DID1 (CHIP-0004): creating, transfers, metadata updates, approving NFTs, and following a DID from its parent's spend |
 | `offer` | Offers: making, `offer1…` text, taking, aggregating and completing trades of XCH, CATs and NFTs, with royalties |
 | `sign` | Finds the signatures a bundle needs, signs through a `Signer`, and verifies |
@@ -141,6 +142,26 @@ reveals the change, as the reference wallet does, so that
 recovery spends are not driven: the reference wallet no longer makes
 them.
 
+## Clawbacks
+
+```go
+// alice sends bob 1000 mojos that she can claw back for an hour
+c := clawback.Clawback{Sender: alice.PuzzleHash(), Receiver: bob.PuzzleHash(),
+	Seconds: uint64(time.Now().Unix()) + 3600, Amount: 1000}
+spends, err := alice.Send(xchCoins, nil, fee, alice.PuzzleHash(), c.CreateCoin())
+
+// bob finds the coin by hint and rebuilds the clawback from its parent
+c, err = clawback.FromParentSpend(parentSpend, coin)
+
+s, err := c.Recover(alice)   // alice, before it expires
+s, err = c.Finish(bob)       // bob, after
+s = c.PushThrough()          // anyone, after, with no signature
+spend := s.CoinSpend(coin)
+```
+
+For a CAT, set `Hinted`, put `c.CreateCoin()` among `cat.Send`'s extra
+conditions, and use the `Spend` as the CAT's inner puzzle and solution.
+
 ## Offers
 
 ```go
@@ -217,6 +238,10 @@ against itself:
   which chia's `Offer` class completes. Each complete bundle passes
   chia_rs's `validate_clvm_and_signature`, and go-chia must build it byte
   for byte.
+- Clawback puzzles and the solutions of all four spend paths are
+  compared with chia-wallet-sdk's `ClawbackV2`, the reference
+  implementation of CHIP-0044, through `tools/clawback-vectors` (Rust,
+  pinned to an SDK commit); chia-blockchain has no clawback v2 driver.
 - The simulator's validator and time-lock check are compared with
   chia_rs on about 6000 random bundles, valid and broken, under mempool
   and consensus rules: every verdict, error code, cost and condition
@@ -236,12 +261,18 @@ wallet code imports (chialisp, importlib_resources, filelock, pyyaml):
 python -I tools/gen_vectors.py /path/to/chia-blockchain .
 ```
 
+and the clawback vectors with a Rust toolchain:
+
+```sh
+cargo run --manifest-path tools/clawback-vectors/Cargo.toml > puzzles/clawback/testdata/sdk.json
+```
+
 ## Not covered
 
 - Keys: no mnemonics, HD derivation or wallet key search.
 - Coin selection, fee choice and tracking pending transactions are up to
   the application; `rpc.Client.FeeEstimate` helps with fees.
-- There are no drivers yet for vaults, clawback, or the v1.0
+- There are no drivers yet for vaults, the original clawback, or the v1.0
   singletons that pool plot NFTs use. `chia.Program` and `conditions`
   are enough to spend them by hand.
 - DID recovery spends are not driven.
