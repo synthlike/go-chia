@@ -2,8 +2,8 @@
 
 A Go library for building and signing Chia transactions: coins, spend
 bundles, BLS signatures, conditions, addresses, and drivers for the
-standard wallet puzzle, CATs, singletons, NFTs and offers, with a client
-for the full node RPC API.
+standard wallet puzzle, CATs, singletons, NFTs, DIDs and offers, with a
+client for the full node RPC API.
 
 It is meant for server applications that hold existing keys and talk to
 a full node, such as a hosted endpoint like [coinset.org](https://www.coinset.org).
@@ -24,7 +24,8 @@ supplies (in-memory keys, an HSM, a remote service) signs.
 | `puzzles/standard` | The standard puzzle: synthetic keys, puzzle hashes, addresses, solutions, and `Send` for XCH payments |
 | `puzzles/cat` | CAT2: puzzle hashes, lineage proofs from the parent spend, ring spends, sending, and issuing with the genesis_by_coin_id and everything_with_signature TAILs |
 | `puzzles/singleton` | singleton_top_layer v1.1: launching, spending, following, melting, and p2_singleton claims |
-| `puzzles/nft` | NFT1: minting, transfers, metadata updates, royalties, and following an NFT from its parent's spend |
+| `puzzles/nft` | NFT1: minting, transfers, metadata updates, royalties, assigning to a DID, and following an NFT from its parent's spend |
+| `puzzles/did` | DID1 (CHIP-0004): creating, transfers, metadata updates, approving NFTs, and following a DID from its parent's spend |
 | `offer` | Offers: making, `offer1…` text, taking, aggregating and completing trades of XCH, CATs and NFTs, with royalties |
 | `sign` | Finds the signatures a bundle needs, signs through a `Signer`, and verifies |
 | `rpc` | Client for the full node RPC API: coin records, spends, fee estimates, `push_tx` |
@@ -118,8 +119,27 @@ spend, next, err = nft.UpdateMetadata(wallet, m.NFT, nft.MetaURI, "https://examp
 
 A wallet that finds an NFT coin by hint reads it with
 `nft.FromParentSpend`, which applies the parent spend's metadata update
-and owner change. NFTs owned by a DID are read and spent, but DIDs
-themselves have no driver yet.
+and owner change.
+
+## DIDs
+
+```go
+c, err := did.Create(wallet, xchCoins[0], did.Metadata(did.Field{Key: "name", Value: "alice"}), nil, 0)
+spends, err := wallet.Send(xchCoins, nil, fee, wallet.PuzzleHash(), c.Conditions...)
+spends = append(spends, c.Spends...)
+
+// assign an NFT to the DID: the DID approves it in the same bundle
+approve, d, err := did.ApproveNFTs(wallet, c.DID, n.LauncherID)
+inner := c.DID.InnerPuzzleHash() // before the approving spend
+assign, n2, err := nft.SetDID(wallet, n, &c.DID.LauncherID, &inner)
+```
+
+`did.Transfer` gives a DID to another puzzle hash, and
+`did.UpdateMetadata` changes its metadata with a second spend that
+reveals the change, as the reference wallet does, so that
+`did.FromParentSpend` can follow it. Recovery lists are kept, but
+recovery spends are not driven: the reference wallet no longer makes
+them.
 
 ## Offers
 
@@ -191,7 +211,8 @@ against itself:
   conditions, addresses, puzzle hashes, synthetic keys and `AGG_SIG_*`
   messages. They also include signed bundles for standard sends, CAT
   issuance and transfers, singleton launches, transfers and p2_singleton
-  claims, NFT mints, transfers and metadata updates, and four trades
+  claims, NFT mints, transfers and metadata updates, DID creation,
+  transfers, metadata updates and NFT assignment, and four trades
   through offers, at every stage from the offer to the completed trade,
   which chia's `Offer` class completes. Each complete bundle passes
   chia_rs's `validate_clvm_and_signature`, and go-chia must build it byte
@@ -202,7 +223,8 @@ against itself:
   must match. Its end-to-end tests run the drivers' bundles through it.
 - Real mainnet spends, recorded from coinset.org, check CAT and
   singleton lineage proofs, NFT parsing (with and without a DID owner)
-  against chia's `UncurriedNFT`, and the RPC client's decoding.
+  against chia's `UncurriedNFT`, DID parsing and following against chia's
+  `DIDRecoveryPuzzle`, and the RPC client's decoding.
 - `CHIA_RPC_URL=https://api.coinset.org go test -run Live ./rpc` runs the
   client against a live node.
 
@@ -219,12 +241,15 @@ python -I tools/gen_vectors.py /path/to/chia-blockchain .
 - Keys: no mnemonics, HD derivation or wallet key search.
 - Coin selection, fee choice and tracking pending transactions are up to
   the application; `rpc.Client.FeeEstimate` helps with fees.
-- There are no drivers yet for DIDs, vaults, clawback, or the v1.0
+- There are no drivers yet for vaults, clawback, or the v1.0
   singletons that pool plot NFTs use. `chia.Program` and `conditions`
   are enough to spend them by hand.
-- Offers do not cover DIDs, two royalties of the same amount to the same
-  address in one trade (chia pays those through extra generations of
-  settlement coins), or cancelling an offer, which is spending its coins.
+- DID recovery spends are not driven.
+- Offers do not trade DIDs themselves (an NFT assigned to a DID sells,
+  and arrives with no DID), nor two royalties of the same amount to the
+  same address in one trade (chia pays those through extra generations
+  of settlement coins). Cancelling an offer is spending its coins, which
+  has no helper.
 
 ## License
 
