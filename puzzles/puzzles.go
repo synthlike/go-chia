@@ -85,4 +85,9 @@ var (
 	// NFTMetadataUpdater is the default metadata updater: it adds URIs.
 	NFTMetadataUpdater     = load("nft_metadata_updater_default")
 	NFTMetadataUpdaterHash = chia.MustBytes32("fe8a4b4e27a2e29a4d3fc7ce9d527adbcaccbab6ada3903ccf3ba9a769d2d78b")
+
+	// DIDInnerPuzzle is the DID1 inner puzzle: it holds the owner's p2
+	// puzzle, the recovery list and the metadata.
+	DIDInnerPuzzle     = load("did_innerpuz")
+	DIDInnerPuzzleHash = chia.MustBytes32("33143d2bef64f14036742673afd158126b94284b4530a28c354fac202b0c910e")
 )
