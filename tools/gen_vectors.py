@@ -1214,6 +1214,78 @@ def cat_singleton_vectors() -> None:
     write("puzzles/cat/testdata/singleton_tail.json", out)
 
 
+def keys_vectors() -> None:
+    """Key generation, hardened and unhardened derivation and fingerprints
+    from chia_rs, and mnemonics, seeds and the keys at chia's derivation
+    paths from chia-blockchain's keychain and derive_keys."""
+    import hashlib
+
+    from chia_rs import AugSchemeMPL
+
+    from chia.util.bech32m import encode_puzzle_hash
+    from chia.util.keychain import bytes_from_mnemonic, bytes_to_mnemonic, mnemonic_to_seed
+    from chia.wallet import derive_keys as dk
+    from chia.wallet.puzzles.p2_delegated_puzzle_or_hidden_puzzle import puzzle_for_pk
+
+    def h(label: str, n: int) -> bytes:
+        out = b""
+        while len(out) < n:
+            out += hashlib.sha256((label + str(len(out))).encode()).digest()
+        return out[:n]
+
+    indices = [0, 1, 7, 2**31, 2**32 - 1]
+    derivations = []
+    for n in [32, 33, 64, 100]:
+        sk = AugSchemeMPL.key_gen(h(f"seed{n}", n))
+        pk = sk.get_g1()
+        derivations.append({
+            "seed": h(f"seed{n}", n).hex(), "sk": bytes(sk).hex(), "fingerprint": pk.get_fingerprint(),
+            "hardened": [bytes(AugSchemeMPL.derive_child_sk(sk, i)).hex() for i in indices],
+            "unhardened": [bytes(AugSchemeMPL.derive_child_sk_unhardened(sk, i)).hex() for i in indices],
+            "unhardened_pk": [bytes(AugSchemeMPL.derive_child_pk_unhardened(pk, i)).hex() for i in indices],
+        })
+
+    mnemonics = []
+    for n in [16, 20, 24, 28, 32]:
+        entropy = h(f"entropy{n}", n)
+        m = bytes_to_mnemonic(entropy)
+        assert bytes_from_mnemonic(m) == entropy
+        seed = mnemonic_to_seed(m)
+        master = AugSchemeMPL.key_gen(seed)
+        mnemonics.append({"entropy": entropy.hex(), "mnemonic": m, "seed": seed.hex(),
+                          "master": bytes(master).hex(), "fingerprint": master.get_g1().get_fingerprint()})
+
+    m = mnemonics[-1]["mnemonic"]
+    short = " ".join(w[:4] for w in m.split(" "))
+    assert mnemonic_to_seed(short) == mnemonic_to_seed(m)
+    swapped = m.split(" ")
+    swapped[0], swapped[1] = swapped[1], swapped[0]
+    try:
+        bytes_from_mnemonic(" ".join(swapped))
+        bad = None
+    except ValueError:
+        bad = " ".join(swapped)
+    master = AugSchemeMPL.key_gen(mnemonic_to_seed(m))
+    mpk = master.get_g1()
+    wallet = []
+    for i in [0, 1, 2, 1000]:
+        u = dk.master_sk_to_wallet_sk_unhardened(master, uint32(i))
+        assert u.get_g1() == dk.master_pk_to_wallet_pk_unhardened(mpk, uint32(i))
+        ph = puzzle_for_pk(u.get_g1()).get_tree_hash()
+        wallet.append({"index": i, "hardened": bytes(dk.master_sk_to_wallet_sk(master, uint32(i))).hex(),
+                       "unhardened": bytes(u).hex(), "unhardened_pk": bytes(u.get_g1()).hex(),
+                       "puzzle_hash": ph.hex(), "address": encode_puzzle_hash(ph, "xch")})
+    write("keys/testdata/vectors.json", {
+        "indices": indices, "derivations": derivations, "mnemonics": mnemonics,
+        "short": short, "bad_checksum": bad, "wallet": wallet,
+        "farmer": bytes(dk.master_sk_to_farmer_sk(master)).hex(),
+        "pool": bytes(dk.master_sk_to_pool_sk(master)).hex(),
+        "local": bytes(dk.master_sk_to_local_sk(master)).hex(),
+        "singleton_owner_3": bytes(dk.master_sk_to_singleton_owner_sk(master, uint32(3))).hex(),
+        "pool_auth_3_2": bytes(dk.master_sk_to_pooling_authentication_sk(master, uint32(3), uint32(2))).hex(),
+    })
+
+
 chia_vectors()
 bls_vectors()
 spend_bundle_vectors()
@@ -1232,3 +1304,4 @@ sim_codes()
 sim_vectors()
 sim_timelock_vectors()
 cat_singleton_vectors()
+keys_vectors()
