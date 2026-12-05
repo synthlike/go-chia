@@ -134,9 +134,18 @@ def network_vectors() -> None:
           {n: getattr(C, f"AGG_SIG_{n}_ADDITIONAL_DATA").hex() for n in names})
 
 
+def puzzle_vectors() -> None:
+    import chia_puzzles_py.programs as p
+
+    names = ["P2_DELEGATED_PUZZLE_OR_HIDDEN_PUZZLE", "CAT_PUZZLE", "EVERYTHING_WITH_SIGNATURE", "GENESIS_BY_COIN_ID",
+             "DELEGATED_TAIL", "SINGLETON_TOP_LAYER_V1_1", "SINGLETON_LAUNCHER", "P2_SINGLETON", "SETTLEMENT_PAYMENT"]
+    write("puzzles/testdata/hashes.json", {n: getattr(p, n + "_HASH").hex() for n in names})
+
+
 chia_vectors()
 bls_vectors()
 spend_bundle_vectors()
 conditions_vectors()
 address_vectors()
 network_vectors()
+puzzle_vectors()
