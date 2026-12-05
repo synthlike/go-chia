@@ -5,18 +5,20 @@ bundles, BLS signatures, conditions, addresses, and drivers for the
 standard wallet puzzle, CATs, singletons, NFTs, DIDs, clawbacks and
 offers, with a client for the full node RPC API.
 
-It is meant for server applications that hold existing keys and talk to
-a full node, such as a hosted endpoint like [coinset.org](https://www.coinset.org).
-It has no wallet database, mnemonic handling or key derivation: the
-application decides which coins to spend, and a `sign.Signer` that it
-supplies (in-memory keys, an HSM, a remote service) signs.
+It is meant for server applications that talk to a full node, such as a
+hosted endpoint like [coinset.org](https://www.coinset.org). It derives
+keys from a mnemonic as chia's keychain does, but has no wallet
+database: the application decides which coins to spend, and a
+`sign.Signer` that it supplies (in-memory keys, an HSM, a remote
+service) signs.
 
 ## Packages
 
 | Package | What it does |
 | --- | --- |
 | `chia` | `Bytes32`, `Coin` and coin IDs, `Program` (serialized CLVM: build, read, tree hash, curry, uncurry, run), `CoinSpend`, `SpendBundle` (streamable bytes, ID, JSON) |
-| `bls` | BLS12-381 keys and signatures in Chia's augmented scheme: sign, verify, aggregate |
+| `bls` | BLS12-381 keys and signatures in Chia's augmented scheme: sign, verify, aggregate, key generation, hardened and unhardened derivation, fingerprints |
+| `keys` | BIP-0039 mnemonics, seeds and master keys, and the keys at chia's derivation paths: wallet (hardened, unhardened, and public keys from the master public key), farmer, pool, local, plot NFT |
 | `conditions` | Condition opcodes, constructors such as `CreateCoin` and `AggSigMe`, parsing, announcement IDs |
 | `network` | Mainnet and testnet11 constants, and the additional data that `AGG_SIG_*` messages need |
 | `address` | bech32m `xch1…`/`txch1…` addresses, and bech32m of any length |
@@ -41,7 +43,8 @@ Runnable programs for XCH payments and CAT issuance and transfers are in
 ctx := context.Background()
 node := rpc.New(rpc.MainnetURL)
 
-sk, _ := bls.SecretKeyFromBytes(secret) // an existing key
+master, err := keys.MasterFromMnemonic("abandon ability able …") // 24 words
+sk := keys.WalletUnhardened(master, 0) // the wallet's first address
 wallet := standard.New(sk.PublicKey())
 fmt.Println(wallet.Address(network.Mainnet.AddressPrefix))
 
@@ -60,6 +63,9 @@ signer := sign.NewKeySigner(standard.SyntheticSecretKey(sk))
 bundle, err := sign.SpendBundle(ctx, spends, network.Mainnet, signer)
 status, err := node.PushTx(ctx, bundle) // rpc.StatusSuccess
 ```
+
+A watch-only wallet or an indexer derives the same addresses from the
+master public key alone, with `keys.WalletPublicKey(masterPK, i)`.
 
 ## Sending a CAT
 
@@ -243,8 +249,8 @@ against itself:
 - `tools/gen_vectors.py` uses [chia-blockchain](https://github.com/Chia-Network/chia-blockchain) and chia_rs to
   write each package's `testdata`. These cover coin IDs, tree hashes,
   curry, BLS keys and signatures, spend bundle bytes and JSON,
-  conditions, addresses, puzzle hashes, synthetic keys and `AGG_SIG_*`
-  messages. They also include signed bundles for standard sends, CAT
+  conditions, addresses, puzzle hashes, synthetic keys, `AGG_SIG_*`
+  messages, mnemonics, seeds and the keys at chia's derivation paths. They also include signed bundles for standard sends, CAT
   issuance and transfers, issuances and melts a singleton approves
   (CHIP-0040), singleton launches, transfers and p2_singleton
   claims, NFT mints, transfers and metadata updates, DID creation,
@@ -270,7 +276,8 @@ against itself:
 
 Regenerate the vectors with a Python environment that has chia_rs,
 clvm, clvm_tools, chia_puzzles_py and the modules chia-blockchain's
-wallet code imports (chialisp, importlib_resources, filelock, pyyaml):
+wallet and keychain code imports (chialisp, importlib_resources, filelock,
+pyyaml, bitstring, keyring, cryptography, watchdog, colorama):
 
 ```sh
 python -I tools/gen_vectors.py /path/to/chia-blockchain .
@@ -284,7 +291,8 @@ cargo run --manifest-path tools/clawback-vectors/Cargo.toml > puzzles/clawback/t
 
 ## Not covered
 
-- Keys: no mnemonics, HD derivation or wallet key search.
+- Keys: mnemonic passphrases, which chia does not use, and searching a
+  wallet's indices for the key of a puzzle hash.
 - Coin selection, fee choice and tracking pending transactions are up to
   the application; `rpc.Client.FeeEstimate` helps with fees.
 - There are no drivers yet for vaults, the original clawback, or the v1.0
