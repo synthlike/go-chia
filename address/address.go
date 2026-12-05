@@ -16,10 +16,28 @@ const charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 const bech32mConst = 0x2bc830a3
 
 // Encode is the address of puzzle hash ph with prefix, such as "xch".
-func Encode(ph chia.Bytes32, prefix string) string {
-	data := convertBits(ph[:], 8, 5, true)
-	values := append(data, checksum(prefix, data)...)
+func Encode(ph chia.Bytes32, prefix string) string { return EncodeBytes(prefix, ph[:]) }
+
+// Decode reads an address, returning its prefix and puzzle hash.
+func Decode(addr string) (prefix string, ph chia.Bytes32, err error) {
+	prefix, b, err := DecodeBytes(addr)
+	if err != nil {
+		return "", ph, err
+	}
+	if len(b) != 32 {
+		return "", ph, errors.New("address: does not hold a 32-byte puzzle hash")
+	}
+	copy(ph[:], b)
+	return prefix, ph, nil
+}
+
+// EncodeBytes is the bech32m encoding of data with prefix. Unlike BIP-350
+// it has no length limit, as chia's encoding of offers (offer1...).
+func EncodeBytes(prefix string, data []byte) string {
+	values := convertBits(data, 8, 5, true)
+	values = append(values, checksum(prefix, values)...)
 	var b strings.Builder
+	b.Grow(len(prefix) + 1 + len(values))
 	b.WriteString(prefix)
 	b.WriteByte('1')
 	for _, v := range values {
@@ -28,35 +46,40 @@ func Encode(ph chia.Bytes32, prefix string) string {
 	return b.String()
 }
 
-// Decode reads an address, returning its prefix and puzzle hash.
-func Decode(addr string) (prefix string, ph chia.Bytes32, err error) {
-	if strings.ToLower(addr) != addr && strings.ToUpper(addr) != addr {
-		return "", ph, errors.New("address: mixed case")
+// DecodeBytes reads a bech32m string of any length, returning its prefix
+// and data. Surrounding white space is ignored, as chia's decoder does.
+func DecodeBytes(s string) (prefix string, data []byte, err error) {
+	s = strings.TrimSpace(s)
+	if strings.ToLower(s) != s && strings.ToUpper(s) != s {
+		return "", nil, errors.New("address: mixed case")
 	}
-	addr = strings.ToLower(addr)
-	sep := strings.LastIndexByte(addr, '1')
-	if sep < 1 || sep+7 > len(addr) {
-		return "", ph, errors.New("address: no separator or checksum")
+	s = strings.ToLower(s)
+	sep := strings.LastIndexByte(s, '1')
+	if sep < 1 || sep+7 > len(s) {
+		return "", nil, errors.New("address: no separator or checksum")
 	}
-	prefix = addr[:sep]
-	var values []byte
-	for _, c := range addr[sep+1:] {
+	prefix = s[:sep]
+	for i := range len(prefix) {
+		if prefix[i] < 33 || prefix[i] > 126 {
+			return "", nil, fmt.Errorf("address: bad prefix character %q", prefix[i])
+		}
+	}
+	values := make([]byte, 0, len(s)-sep-1)
+	for _, c := range s[sep+1:] {
 		i := strings.IndexRune(charset, c)
 		if i < 0 {
-			return "", ph, fmt.Errorf("address: bad character %q", c)
+			return "", nil, fmt.Errorf("address: bad character %q", c)
 		}
 		values = append(values, byte(i))
 	}
 	if polymod(append(hrpExpand(prefix), values...)) != bech32mConst {
-		return "", ph, errors.New("address: bad checksum")
+		return "", nil, errors.New("address: bad checksum")
 	}
-	data := values[:len(values)-6]
-	b, ok := fromFiveBits(data)
-	if !ok || len(b) != 32 {
-		return "", ph, errors.New("address: does not hold a 32-byte puzzle hash")
+	data, ok := fromFiveBits(values[:len(values)-6])
+	if !ok {
+		return "", nil, errors.New("address: bad padding")
 	}
-	copy(ph[:], b)
-	return prefix, ph, nil
+	return prefix, data, nil
 }
 
 func polymod(values []byte) uint32 {
