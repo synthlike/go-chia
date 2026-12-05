@@ -56,4 +56,25 @@ def chia_vectors() -> None:
     write("chia/testdata/vectors.json", {"coins": coins, "programs": programs, "curry": curry})
 
 
+def bls_vectors() -> None:
+    from chia_rs import AugSchemeMPL, G2Element
+
+    keys = []
+    sigs = []
+    for i in range(4):
+        sk = AugSchemeMPL.key_gen(bytes([i]) * 32)
+        msg = bytes(rng.getrandbits(8) for _ in range(i * 20))
+        sig = AugSchemeMPL.sign(sk, msg)
+        keys.append({"sk": bytes(sk).hex(), "pk": bytes(sk.get_g1()).hex(), "msg": msg.hex(), "sig": bytes(sig).hex()})
+        sigs.append(sig)
+    pk_sum = keys and bytes(AugSchemeMPL.key_gen(bytes([0]) * 32).get_g1() + AugSchemeMPL.key_gen(bytes([1]) * 32).get_g1()).hex()
+    write("bls/testdata/vectors.json", {
+        "keys": keys,
+        "aggregate": bytes(AugSchemeMPL.aggregate(sigs)).hex(),
+        "pk_sum_0_1": pk_sum,
+        "infinity_sig": bytes(G2Element()).hex(),
+    })
+
+
 chia_vectors()
+bls_vectors()
