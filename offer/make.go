@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 
 	"github.com/synthlike/go-chia/chia"
@@ -79,8 +80,8 @@ func Take(o Offer, w Wallet, fee uint64) (Unsigned, error) {
 	var entries []entry
 	for _, a := range order {
 		v := arb[a.ID]
-		if !v.IsInt64() && !v.IsUint64() {
-			return Unsigned{}, fmt.Errorf("offer: amount of %s out of range", a)
+		if !new(big.Int).Abs(v).IsUint64() {
+			return Unsigned{}, fmt.Errorf("%w: %s of %s", ErrOutOfRange, v, a)
 		}
 		switch v.Sign() {
 		case -1:
@@ -124,11 +125,17 @@ type royaltyPayment struct {
 }
 
 // royaltyAmount is chia's compute_royalty_amount: amount divided among
-// split NFTs, times basis points over 10000, in integers.
-func royaltyAmount(amount uint64, split int, bps uint16) uint64 {
+// split NFTs, times basis points over 10000, in integers. An NFT's puzzle
+// can hold more than 10000 basis points, and the royalty then may not fit
+// in a coin.
+func royaltyAmount(amount uint64, split int, bps uint16) (uint64, error) {
 	v := new(big.Int).SetUint64(amount / uint64(split))
 	v.Mul(v, big.NewInt(int64(bps)))
-	return v.Div(v, big.NewInt(nft.MaxRoyaltyBasisPoints)).Uint64()
+	v.Div(v, big.NewInt(nft.MaxRoyaltyBasisPoints))
+	if !v.IsUint64() {
+		return 0, fmt.Errorf("%w: a royalty of %s", ErrOutOfRange, v)
+	}
+	return v.Uint64(), nil
 }
 
 func build(w Wallet, entries []entry, fee uint64) (Unsigned, error) {
@@ -172,8 +179,11 @@ func build(w Wallet, entries []entry, fee uint64) (Unsigned, error) {
 		if e.give && !e.asset.IsNFT() && requestSplit > 0 {
 			for _, n := range required {
 				r := n.royalty()
-				royalties[e.asset.ID] = append(royalties[e.asset.ID], royaltyPayment{n.ID,
-					standard.Hinted(r.PuzzleHash, royaltyAmount(e.amount, requestSplit, r.BasisPoints))})
+				amount, err := royaltyAmount(e.amount, requestSplit, r.BasisPoints)
+				if err != nil {
+					return Unsigned{}, err
+				}
+				royalties[e.asset.ID] = append(royalties[e.asset.ID], royaltyPayment{n.ID, standard.Hinted(r.PuzzleHash, amount)})
 			}
 		}
 	}
@@ -278,6 +288,9 @@ func build(w Wallet, entries []entry, fee uint64) (Unsigned, error) {
 			}
 			seenPay := map[payKey]bool{}
 			for _, rp := range royalties[e.asset.ID] {
+				if sum > math.MaxUint64-rp.payment.Amount {
+					return Unsigned{}, fmt.Errorf("%w: the royalties on %s", ErrOutOfRange, e.asset)
+				}
 				sum += rp.payment.Amount
 				key := payKey{rp.payment.PuzzleHash, rp.payment.Amount}
 				if rp.payment.Amount > 0 && seenPay[key] {

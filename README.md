@@ -88,8 +88,10 @@ e, err := wallet.Explain(bundle.CoinSpends, k, network.Mainnet)
 for _, c := range e.Changes {
 	fmt.Println(c) // e.g. -301000 XCH, +250 CAT 7108…
 }
-// e.Fee, e.Supply (CAT issuances and melts), e.Unmatched (needs spends
-// outside the bundle), e.Signatures (and whether each is the wallet's)
+// e.Fee, e.Supply (CAT issuances and melts), e.Unmatched (announcements,
+// messages and the like that need spends outside the bundle),
+// e.TimeLocks (heights, times and coin records it depends on; check them
+// with e.TimeLocks.Check), e.Signatures (and whether each is the wallet's)
 signed, err := sign.SpendBundle(ctx, bundle.CoinSpends, network.Mainnet, k)
 ```
 
@@ -318,9 +320,10 @@ cargo run --manifest-path tools/clawback-vectors/Cargo.toml > puzzles/clawback/t
 ## Not covered
 
 - Keys: mnemonic passphrases, which chia does not use.
-- `wallet.Explain` does not check messages (`SEND_MESSAGE` and
-  `RECEIVE_MESSAGE`) or time locks, and sees a clawback only where the
-  bundle creates it.
+- `wallet.Explain` sees a clawback only where the bundle creates it. It
+  reports what a bundle depends on, but does not check the bundle as a
+  node would (reveals, cost, every condition); `sim.Validate` does that
+  for a complete bundle.
 - Coin selection, fee choice and tracking pending transactions are up to
   the application; `rpc.Client.FeeEstimate` helps with fees.
 - There are no drivers yet for vaults, the original clawback, or the v1.0

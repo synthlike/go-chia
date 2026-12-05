@@ -356,30 +356,67 @@ func (o Offer) OfferedCoins() ([]OfferedCoin, error) {
 	return r, nil
 }
 
+// ErrOutOfRange is the error, wrapped, when an amount the offer adds up
+// does not fit in a uint64, so that one coin could not hold it. On chain
+// each coin holds at most a uint64 of mojos, but a total of several coins
+// or payments may be larger: an offer read from text can ask for payments
+// whose total would wrap around to a small number.
+var ErrOutOfRange = errors.New("offer: amount out of range")
+
+// totals are amounts by asset ID, summed without overflow.
+type totals map[chia.Bytes32]*big.Int
+
+func (t totals) add(id chia.Bytes32, amount uint64) {
+	if t[id] == nil {
+		t[id] = new(big.Int)
+	}
+	t[id].Add(t[id], new(big.Int).SetUint64(amount))
+}
+
+// uint64s are the totals, or an error wrapping ErrOutOfRange if one does
+// not fit in a uint64.
+func (t totals) uint64s() (map[chia.Bytes32]uint64, error) {
+	r := make(map[chia.Bytes32]uint64, len(t))
+	for id, v := range t {
+		if !v.IsUint64() {
+			return nil, fmt.Errorf("%w: a total of %s for asset %s", ErrOutOfRange, v, id)
+		}
+		r[id] = v.Uint64()
+	}
+	return r, nil
+}
+
 // Offered is the total the offer gives of each asset, by ID (zero for
-// XCH), and the assets.
+// XCH), and the assets. A total that does not fit in a uint64 is an
+// error wrapping ErrOutOfRange.
 func (o Offer) Offered() (map[chia.Bytes32]uint64, map[chia.Bytes32]Asset, error) {
 	coins, err := o.OfferedCoins()
 	if err != nil {
 		return nil, nil, err
 	}
-	amounts, assets := map[chia.Bytes32]uint64{}, map[chia.Bytes32]Asset{}
+	sums, assets := totals{}, map[chia.Bytes32]Asset{}
 	for _, c := range coins {
-		amounts[c.Asset.ID] += c.Coin.Amount
+		sums.add(c.Asset.ID, c.Coin.Amount)
 		assets[c.Asset.ID] = c.Asset
+	}
+	amounts, err := sums.uint64s()
+	if err != nil {
+		return nil, nil, err
 	}
 	return amounts, assets, nil
 }
 
 // RequestedAmounts is the total the offer asks for of each asset, by ID.
-func (o Offer) RequestedAmounts() map[chia.Bytes32]uint64 {
-	r := map[chia.Bytes32]uint64{}
+// A total that does not fit in a uint64 is an error wrapping
+// ErrOutOfRange.
+func (o Offer) RequestedAmounts() (map[chia.Bytes32]uint64, error) {
+	sums := totals{}
 	for _, req := range o.Requested {
 		for _, p := range req.Payments {
-			r[req.Asset.ID] += p.Amount
+			sums.add(req.Asset.ID, p.Amount)
 		}
 	}
-	return r
+	return sums.uint64s()
 }
 
 // Fee is what the offer's spends leave for the farmer: what they spend
@@ -468,7 +505,8 @@ func Aggregate(offers ...Offer) (Offer, error) {
 // at least what it asks for of every asset: an offer aggregated with its
 // counter-offer. It spends each asset's settlement coins, the first with
 // the payments asked for. What is left of an asset, beyond what is asked
-// for, goes to arbitragePH, which may be nil if nothing is left.
+// for, goes to arbitragePH, which may be nil if nothing is left. What is
+// left must fit in one coin, or Complete fails with ErrOutOfRange.
 func (o Offer) Complete(arbitragePH *chia.Bytes32) (chia.SpendBundle, error) {
 	_, arb, err := o.arbitrage()
 	if err != nil {
@@ -495,6 +533,9 @@ func (o Offer) Complete(arbitragePH *chia.Bytes32) (chia.SpendBundle, error) {
 		if left := arb[req.Asset.ID]; left.Sign() > 0 {
 			if arbitragePH == nil {
 				return chia.SpendBundle{}, fmt.Errorf("offer: %s of %s is left over and there is no puzzle hash to send it to", left, req.Asset)
+			}
+			if !left.IsUint64() {
+				return chia.SpendBundle{}, fmt.Errorf("%w: %s of %s is left over, more than one coin can hold", ErrOutOfRange, left, req.Asset)
 			}
 			payments = append(payments, Payment{Payment: standard.Payment{PuzzleHash: *arbitragePH, Amount: left.Uint64()}})
 		}

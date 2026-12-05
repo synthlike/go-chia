@@ -2,7 +2,9 @@ package wallet
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 
 	"github.com/synthlike/go-chia/bls"
@@ -56,12 +58,24 @@ type Explanation struct {
 	Supply []Change
 	// Signatures are the signatures the bundle needs.
 	Signatures []Signature
-	// Unmatched are the assertions of announcements and concurrent spends
-	// that no spend in the bundle satisfies: the bundle is valid only
-	// with spends outside it, as half an offer is. Messages are not
-	// checked.
+	// Unmatched are the conditions that only spends outside the bundle
+	// can satisfy, as in half an offer: assertions of announcements,
+	// concurrent spends and ephemeral coins that no spend in the bundle
+	// satisfies, then messages sent that no spend receives and messages
+	// received that no spend sends.
 	Unmatched []conditions.Condition
+	// TimeLocks are when the bundle may be included in a block: they
+	// depend on the chain's height and time, and for each coin in
+	// TimeLocks.Coins on its coin record. Check them against the chain
+	// with TimeLocks.Check.
+	TimeLocks TimeLocks
 }
+
+// ErrOutOfRange is the error, wrapped, when a total Explain reports, a
+// change, the fee or a change in supply, does not fit in an int64. A coin
+// may hold up to a uint64 of mojos, so two coins of a CAT can hold more
+// than an int64.
+var ErrOutOfRange = errors.New("wallet: amount out of range")
 
 // Mine reports whether every signature the bundle needs is the wallet's.
 func (e Explanation) Mine() bool {
@@ -76,19 +90,30 @@ func (e Explanation) Mine() bool {
 // Explain runs a bundle's spends and tells what they do to the wallet
 // holder: what each coin spent and created is, the net change to the
 // wallet's assets, the fee, CAT issuances and melts, the signatures
-// needed, and what the bundle depends on outside itself. Use it before
-// signing a bundle that someone else built.
+// needed, and what the bundle depends on outside itself: other spends,
+// coin records and the chain's height and time. Use it before signing a
+// bundle that someone else built.
 //
 // A spend of a coin whose parent is zero is an offer's request for
 // payment, not a real coin: Explain leaves it, and what it creates, out.
+//
+// Explain fails if a total does not fit in an int64 (ErrOutOfRange), and
+// on a bundle that can never be valid because of a malformed message or
+// time lock, time locks that contradict each other, or a relative time
+// lock on a coin the bundle creates.
 func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanation, error) {
 	var e Explanation
 	spent := map[chia.Bytes32]bool{}
 	spentPH := map[chia.Bytes32]bool{}
 	announced := map[chia.Bytes32]bool{}
 	var asserted []conditions.Condition
+	var ephemeralAsserted []chia.Coin // coins that assert they are ephemeral
+	var ephemeralConds []conditions.Condition
+	var msgs []message
+	var locks lockReader
 	var created []CoinInfo
 	var real []chia.CoinSpend
+	fee := new(big.Int)
 
 	for _, cs := range spends {
 		if cs.Coin.ParentCoinInfo == (chia.Bytes32{}) {
@@ -99,7 +124,7 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 		spent[id] = true
 		spentPH[cs.Coin.PuzzleHash] = true
 		e.Spent = append(e.Spent, Identify(cs))
-		e.Fee += int64(cs.Coin.Amount)
+		fee.Add(fee, new(big.Int).SetUint64(cs.Coin.Amount))
 
 		out, _, err := cs.Conditions()
 		if err != nil {
@@ -122,7 +147,7 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 					return Explanation{}, err
 				}
 				created = append(created, info)
-				e.Fee -= int64(cc.Amount)
+				fee.Sub(fee, new(big.Int).SetUint64(cc.Amount))
 			case conditions.CreateCoinAnnouncementOp, conditions.CreatePuzzleAnnouncementOp:
 				if len(c.Args) == 0 {
 					continue
@@ -136,6 +161,19 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 			case conditions.AssertCoinAnnouncementOp, conditions.AssertPuzzleAnnouncementOp,
 				conditions.AssertConcurrentSpendOp, conditions.AssertConcurrentPuzzleOp:
 				asserted = append(asserted, c)
+			case conditions.AssertEphemeralOp:
+				ephemeralAsserted = append(ephemeralAsserted, cs.Coin)
+				ephemeralConds = append(ephemeralConds, c)
+			case conditions.SendMessageOp, conditions.ReceiveMessageOp:
+				m, err := readMessage(cs.Coin, id, c)
+				if err != nil {
+					return Explanation{}, fmt.Errorf("wallet: coin %s: %w", id, err)
+				}
+				msgs = append(msgs, m)
+			default:
+				if err := locks.read(id, c); err != nil {
+					return Explanation{}, fmt.Errorf("wallet: coin %s: %w", id, err)
+				}
 			}
 		}
 	}
@@ -172,17 +210,41 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 	}
 	e.Spent = slices.DeleteFunc(e.Spent, func(info CoinInfo) bool { return createdIDs[info.Coin.ID()] })
 
-	changes, supply := map[Asset]int64{}, map[Asset]int64{}
-	count := func(info CoinInfo, sign int64) {
-		amount := int64(info.Coin.Amount)
-		if info.Kind != KindXCH && info.Kind != KindCAT {
-			amount = 1
+	// a coin is ephemeral if a spend in the bundle creates it, which
+	// another spend may yet do
+	for i, coin := range ephemeralAsserted {
+		if !createdIDs[coin.ID()] {
+			e.Unmatched = append(e.Unmatched, ephemeralConds[i])
 		}
+	}
+	e.Unmatched = append(e.Unmatched, unmatchedMessages(msgs)...)
+	if err := locks.check(createdIDs); err != nil {
+		return Explanation{}, fmt.Errorf("wallet: %w", err)
+	}
+	e.TimeLocks = locks.locks
+
+	if !fee.IsInt64() {
+		return Explanation{}, fmt.Errorf("%w: a fee of %s", ErrOutOfRange, fee)
+	}
+	e.Fee = fee.Int64()
+	changes, supply := map[Asset]*big.Int{}, map[Asset]*big.Int{}
+	add := func(m map[Asset]*big.Int, a Asset, v *big.Int) {
+		if m[a] == nil {
+			m[a] = new(big.Int)
+		}
+		m[a].Add(m[a], v)
+	}
+	count := func(info CoinInfo, sign int64) {
+		amount := new(big.Int).SetUint64(info.Coin.Amount)
+		if info.Kind != KindXCH && info.Kind != KindCAT {
+			amount.SetInt64(1)
+		}
+		amount.Mul(amount, big.NewInt(sign))
 		if info.Kind == KindCAT {
-			supply[info.Asset()] += sign * amount
+			add(supply, info.Asset(), amount)
 		}
 		if h != nil && info.Owner != (chia.Bytes32{}) && h.Owns(info.Owner) {
-			changes[info.Asset()] += sign * amount
+			add(changes, info.Asset(), amount)
 		}
 	}
 	for _, info := range e.Spent {
@@ -191,7 +253,13 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 	for _, info := range e.Created {
 		count(info, 1)
 	}
-	e.Changes, e.Supply = sorted(changes), sorted(supply)
+	var err error
+	if e.Changes, err = sorted(changes); err != nil {
+		return Explanation{}, err
+	}
+	if e.Supply, err = sorted(supply); err != nil {
+		return Explanation{}, err
+	}
 
 	reqs, err := sign.RequiredSignatures(real, net)
 	if err != nil {
@@ -203,12 +271,16 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 	return e, nil
 }
 
-// sorted is the nonzero changes, XCH first, then by kind and ID.
-func sorted(m map[Asset]int64) []Change {
+// sorted is the nonzero changes, XCH first, then by kind and ID. It fails
+// if one does not fit in an int64.
+func sorted(m map[Asset]*big.Int) ([]Change, error) {
 	var r []Change
 	for a, n := range m {
-		if n != 0 {
-			r = append(r, Change{a, n})
+		if !n.IsInt64() {
+			return nil, fmt.Errorf("%w: a change of %s %s", ErrOutOfRange, n, a)
+		}
+		if n.Sign() != 0 {
+			r = append(r, Change{a, n.Int64()})
 		}
 	}
 	slices.SortFunc(r, func(a, b Change) int {
@@ -217,5 +289,5 @@ func sorted(m map[Asset]int64) []Change {
 		}
 		return slices.Compare(a.Asset.ID[:], b.Asset.ID[:])
 	})
-	return r
+	return r, nil
 }
