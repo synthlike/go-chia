@@ -115,7 +115,28 @@ def conditions_vectors() -> None:
     })
 
 
+def address_vectors() -> None:
+    from chia.util.bech32m import encode_puzzle_hash
+
+    out = []
+    for prefix in ["xch", "txch"]:
+        for _ in range(3):
+            ph = b32()
+            out.append({"puzzle_hash": ph.hex(), "prefix": prefix, "address": encode_puzzle_hash(ph, prefix)})
+    write("address/testdata/vectors.json", out)
+
+
+def network_vectors() -> None:
+    from chia.consensus.default_constants import DEFAULT_CONSTANTS as C
+
+    names = ["ME", "PARENT", "PUZZLE", "AMOUNT", "PUZZLE_AMOUNT", "PARENT_AMOUNT", "PARENT_PUZZLE"]
+    write("network/testdata/mainnet.json",
+          {n: getattr(C, f"AGG_SIG_{n}_ADDITIONAL_DATA").hex() for n in names})
+
+
 chia_vectors()
 bls_vectors()
 spend_bundle_vectors()
 conditions_vectors()
+address_vectors()
+network_vectors()

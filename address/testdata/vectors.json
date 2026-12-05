@@ -1,0 +1,32 @@
+[
+ {
+  "puzzle_hash": "35eaf2ee3513941724bf8643f35c219ad1a18247e31cb45d3b7fe5e07c640628",
+  "prefix": "xch",
+  "address": "xch1xh409m34zw2pwf9lseplxhppntg6rqj8uvwtghfm0lj7qlryqc5qquppex"
+ },
+ {
+  "puzzle_hash": "00f37dae73674dba246a5860501ed7540053c056d6651ef0ed32b603e6bd4a40",
+  "prefix": "xch",
+  "address": "xch1qrehmtnnvaxm5fr2tps9q8kh2sq98szk6ej3au8dx2mq8e4affqqs5ghl7"
+ },
+ {
+  "puzzle_hash": "5f106463ffde96135cec6dc146da0c471a0dd5a949a2ef263ff8446f825030c5",
+  "prefix": "xch",
+  "address": "xch1tugxgcllm6tpxh8vdhq5dksvgudqm4dffx3w7f3llpzxlqjsxrzs2h8xn2"
+ },
+ {
+  "puzzle_hash": "5fc8f46de207cfc2a166e9e0f08d8c34b8140ceebb69739dc023a4de497c0ce9",
+  "prefix": "txch",
+  "address": "txch1tly0gm0zql8u9gtxa8s0prvvxjupgr8whd5h88wqywjdujtupn5s0hpt59"
+ },
+ {
+  "puzzle_hash": "ed8c202b786a57484c41bdbdf9a74267a73d4d7b8eab641e2aa429133580e7cf",
+  "prefix": "txch",
+  "address": "txch1akxzq2mcdft5snzphk7lnf6zv7nn6ntm364kg8325s53xdvqul8sa3vn7w"
+ },
+ {
+  "puzzle_hash": "7f8c3873e855ffc2736d238c313e172c578e17513d5e42cf9133e305bfde6962",
+  "prefix": "txch",
+  "address": "txch107xrsulg2hluyumdywxrz0sh93tcu963840y9nu3x03st077d93qsd0zks"
+ }
+]
