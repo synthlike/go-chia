@@ -8,6 +8,7 @@ ee31a4c (2026-12-03) and chia_rs 0.55.
 """
 
 import gzip
+import hashlib
 import json
 import os
 import random
@@ -141,6 +142,16 @@ def address_vectors() -> None:
             ph = b32()
             out.append({"puzzle_hash": ph.hex(), "prefix": prefix, "address": encode_puzzle_hash(ph, prefix)})
     write("address/testdata/vectors.json", out)
+
+    # bech32m of arbitrary length, as offers use it: the payloads come from
+    # sha256 so that the random vectors elsewhere stay as they are
+    from chia.util.bech32m import bech32_encode, convertbits
+
+    out = []
+    for n in [0, 1, 20, 33, 200, 2000]:
+        data = b"".join(hashlib.sha256(n.to_bytes(2, "big") + i.to_bytes(2, "big")).digest() for i in range(n // 32 + 1))[:n]
+        out.append({"prefix": "offer", "data": data.hex(), "encoded": bech32_encode("offer", convertbits(list(data), 8, 5))})
+    write("address/testdata/bytes.json", out)
 
 
 def network_vectors() -> None:

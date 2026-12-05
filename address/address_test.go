@@ -1,6 +1,8 @@
 package address
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"strings"
@@ -48,5 +50,41 @@ func TestVectors(t *testing.T) {
 	}
 	if _, _, err := Decode("xch1Qqqq"); err == nil {
 		t.Error("mixed case accepted")
+	}
+}
+
+// testdata/bytes.json holds chia-blockchain's bech32_encode of payloads
+// of several lengths, up to the size of an offer.
+func TestBytes(t *testing.T) {
+	b, err := os.ReadFile("testdata/bytes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vs []struct {
+		Prefix  string `json:"prefix"`
+		Data    string `json:"data"`
+		Encoded string `json:"encoded"`
+	}
+	if err := json.Unmarshal(b, &vs); err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) == 0 {
+		t.Fatal("no vectors")
+	}
+	for _, v := range vs {
+		data, _ := hex.DecodeString(v.Data)
+		if got := EncodeBytes(v.Prefix, data); got != v.Encoded {
+			t.Errorf("EncodeBytes(%d bytes) = %s, want %s", len(data), got, v.Encoded)
+		}
+		prefix, got, err := DecodeBytes(" " + v.Encoded + "\n")
+		if err != nil || prefix != v.Prefix || !bytes.Equal(got, data) {
+			t.Errorf("DecodeBytes(%d bytes): %s %x %v", len(data), prefix, got, err)
+		}
+		if len(data) == 32 {
+			continue
+		}
+		if _, _, err := Decode(v.Encoded); err == nil {
+			t.Errorf("Decode accepted %d bytes", len(data))
+		}
 	}
 }
