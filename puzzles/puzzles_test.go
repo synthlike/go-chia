@@ -26,6 +26,7 @@ func TestHashes(t *testing.T) {
 		"P2_DELEGATED_PUZZLE_OR_HIDDEN_PUZZLE": {Standard, StandardHash},
 		"CAT_PUZZLE":                           {CAT, CATHash},
 		"EVERYTHING_WITH_SIGNATURE":            {EverythingWithSignature, EverythingWithSignatureHash},
+		"EVERYTHING_WITH_SINGLETON":            {EverythingWithSingleton, EverythingWithSingletonHash},
 		"GENESIS_BY_COIN_ID":                   {GenesisByCoinID, GenesisByCoinIDHash},
 		"DELEGATED_TAIL":                       {DelegatedTail, DelegatedTailHash},
 		"SINGLETON_TOP_LAYER_V1_1":             {Singleton, SingletonHash},
