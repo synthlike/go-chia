@@ -26,6 +26,7 @@ supplies (in-memory keys, an HSM, a remote service) signs.
 | `puzzles/singleton` | singleton_top_layer v1.1: launching, spending, following, melting, and p2_singleton claims |
 | `sign` | Finds the signatures a bundle needs, signs through a `Signer`, and verifies |
 | `rpc` | Client for the full node RPC API: coin records, spends, fee estimates, `push_tx` |
+| `sim` | A coin-set simulator: validates spend bundles as the mempool does, and farms blocks, so drivers can be tested without a node |
 
 Runnable programs for XCH payments and CAT issuance and transfers are in
 [examples](examples/README.md).
@@ -99,6 +100,31 @@ next, err := singleton.Next(spend, chia.Bytes32{})
 `singleton.ClaimP2` collects coins paid to `singleton.P2PuzzleHash`, and
 `singleton.Melt` destroys a singleton.
 
+## Testing with the simulator
+
+`sim.Sim` is an in-memory coin set with a mempool. It runs puzzles,
+checks conditions, signatures and time locks with chia's rules, and
+rejects bundles with the error code a node would report:
+
+```go
+s := sim.New() // mainnet rules, at height 10,000,000
+coin := s.Mint(wallet.PuzzleHash(), 1_000_000)
+
+spends, err := wallet.Send([]chia.Coin{coin}, payments, 0, wallet.PuzzleHash())
+bundle, err := sign.SpendBundle(ctx, spends, s.Network(), signer)
+status, err := s.PushTx(bundle) // rpc.StatusSuccess, or an *sim.Error
+if sim.ErrorCode(err) == sim.MintingCoin { … }
+
+block := s.Farm() // the next block, from the mempool
+records := s.CoinRecordsByHint(wallet.PuzzleHash(), rpc.CoinQuery{})
+```
+
+A bundle that waits for a height comes back `rpc.StatusPending` and joins
+the mempool once a block makes it valid. `sim.Validate` is the stateless
+check alone. The simulator follows mainnet's rules before hard fork 2;
+the mempool is never full, so it has no fee rules but replace-by-fee's,
+and it does not deduplicate spends or fast-forward singletons.
+
 ## How it is tested
 
 Puzzle execution uses [go-clvm](https://github.com/synthlike/go-clvm).
@@ -114,6 +140,10 @@ against itself:
   issuance and transfers, and singleton launches, transfers and
   p2_singleton claims. Each bundle passes chia_rs's
   `validate_clvm_and_signature`, and go-chia must build it byte for byte.
+- The simulator's validator and time-lock check are compared with
+  chia_rs on about 6000 random bundles, valid and broken, under mempool
+  and consensus rules: every verdict, error code, cost and condition
+  must match. Its end-to-end tests run the drivers' bundles through it.
 - Real mainnet spends, recorded from coinset.org, check CAT and
   singleton lineage proofs and the RPC client's decoding.
 - `CHIA_RPC_URL=https://api.coinset.org go test -run Live ./rpc` runs the
