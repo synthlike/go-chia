@@ -76,5 +76,27 @@ def bls_vectors() -> None:
     })
 
 
+def spend_bundle_vectors() -> None:
+    from chia_rs import AugSchemeMPL, CoinSpend, SpendBundle
+
+    from chia.types.blockchain_format.serialized_program import SerializedProgram
+
+    spends = []
+    for amount in [1, 1_000_000_000_000]:
+        puzzle = Program.to((1, [[51, b32(), amount], [51, b32(), 0]]))
+        coin = Coin(b32(), puzzle.get_tree_hash(), uint64(amount))
+        spends.append(CoinSpend(coin, SerializedProgram.from_bytes(bytes(puzzle)), SerializedProgram.from_bytes(bytes(Program.to([])))))
+    sig = AugSchemeMPL.sign(AugSchemeMPL.key_gen(bytes(32)), b"msg")
+    sb = SpendBundle(spends, sig)
+    write("chia/testdata/spend_bundle.json", {
+        "bytes": bytes(sb).hex(),
+        "id": sb.name().hex(),
+        "json": sb.to_json_dict(),
+        "additions": [{"parent": c.parent_coin_info.hex(), "puzzle_hash": c.puzzle_hash.hex(), "amount": c.amount}
+                      for c in sb.additions()],
+    })
+
+
 chia_vectors()
 bls_vectors()
+spend_bundle_vectors()
