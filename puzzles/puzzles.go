@@ -90,4 +90,13 @@ var (
 	// puzzle, the recovery list and the metadata.
 	DIDInnerPuzzle     = load("did_innerpuz")
 	DIDInnerPuzzleHash = chia.MustBytes32("33143d2bef64f14036742673afd158126b94284b4530a28c354fac202b0c910e")
+
+	// P2OneOfN runs one of the puzzles in a merkle tree, with a proof that
+	// its hash is a leaf.
+	P2OneOfN     = load("p2_1_of_n")
+	P2OneOfNHash = chia.MustBytes32("46b29fd87fbeb6737600c4543931222a6c1ed3db6fa5601a3ca284a9f4efe780")
+
+	// AugmentedCondition prepends a condition to its inner puzzle's output.
+	AugmentedCondition     = load("augmented_condition")
+	AugmentedConditionHash = chia.MustBytes32("d303eafa617bedf0bc05850dd014e10fbddf622187dc07891a2aacba9d8a93f6")
 )
