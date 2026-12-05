@@ -351,6 +351,94 @@ def singleton_vectors() -> None:
     })
 
 
+def nft_vectors() -> None:
+    """Mint, transfer and metadata update bundles for an NFT with royalties
+    and one without the ownership layer, built with chia's NFT layer
+    classes in the order go-chia's nft package writes conditions."""
+    from chia_rs import AugSchemeMPL, CoinSpend
+
+    from chia.types.condition_opcodes import ConditionOpcode as Op
+    from chia.wallet.nft_wallet.nft_puzzle_utils import (
+        DefaultMetadataUpdater, DefaultTransferProgram, MetadataLayer, OwnershipLayer, NFT_METADATA_UPDATER)
+    from chia.wallet.puzzles import singleton_top_layer_v1_1 as st
+    from chia.wallet.puzzles.p2_delegated_puzzle_or_hidden_puzzle import (
+        DEFAULT_HIDDEN_PUZZLE_HASH, calculate_synthetic_secret_key, puzzle_for_pk, solution_for_conditions)
+    from chia.wallet.puzzles.puzzle_drivers import UnknownPuzzle
+
+    sk0 = AugSchemeMPL.key_gen(b"\x31" * 32)
+    sk1 = AugSchemeMPL.key_gen(b"\x32" * 32)
+    synth0 = calculate_synthetic_secret_key(sk0, DEFAULT_HIDDEN_PUZZLE_HASH)
+    synth1 = calculate_synthetic_secret_key(sk1, DEFAULT_HIDDEN_PUZZLE_HASH)
+    inner0, inner1 = puzzle_for_pk(sk0.get_g1()), puzzle_for_pk(sk1.get_g1())
+    ph0, ph1 = inner0.get_tree_hash(), inner1.get_tree_hash()
+    royalty_ph = b32()
+    metadata = Program.to([("u", ["https://example.com/1.png"]), ("h", b"\x07" * 32), ("mu", []), ("lu", []),
+                           ("sn", 1), ("st", 1)])
+    TRANSFER = [-10, None, [], None]
+
+    def layers(launcher_id, p2, royalty):
+        inner = UnknownPuzzle(known_program=p2)
+        if royalty:
+            inner = OwnershipLayer(current_owner=None, inner_puzzle=inner, transfer_program=DefaultTransferProgram(
+                self_launcher_id=launcher_id, royalty_address=royalty_ph, royalty_basis_points=royalty))
+        return inner
+
+    def state(launcher_id, meta, p2, royalty):
+        return MetadataLayer(inner_puzzle=layers(launcher_id, p2, royalty), metadata=meta,
+                             metadata_updater=DefaultMetadataUpdater()).program
+
+    def layer_solution(p2_solution, royalty):
+        return Program.to([[p2_solution]]) if royalty else Program.to([p2_solution])
+
+    def nft_spend(coin, lineage, launcher_id, meta, p2, royalty, conds):
+        sol = st.solution_for_singleton(lineage, uint64(1), layer_solution(solution_for_conditions(conds), royalty))
+        return CoinSpend(coin, sp(st.puzzle_for_singleton(launcher_id, state(launcher_id, meta, p2, royalty))), sp(sol))
+
+    def child(spend):
+        """The NFT coin a spend creates, as chia reads it."""
+        conds = Program.from_serialized(spend.puzzle_reveal).run(Program.from_serialized(spend.solution))
+        out = [Coin(spend.coin.name(), bytes32(c.at("rf").as_atom()), uint64(c.at("rrf").as_int()))
+               for c in conds.as_iter() if c.first().as_int() == 51 and c.at("rrf").as_int() % 2]
+        assert len(out) == 1
+        return out[0]
+
+    out = {}
+    for name, royalty in [("royalty", 300), ("plain", 0)]:
+        xch = Coin(b32(), ph0, uint64(10000))
+        launcher = Coin(xch.name(), st.SINGLETON_LAUNCHER_HASH, uint64(1))
+        launcher_id = launcher.name()
+        (create_launcher, assert_ann), launcher_spend = st.launch_conditions_and_coinsol(
+            xch, state(launcher_id, metadata, inner0, royalty), [], uint64(1))
+        # mint: the XCH coin as standard.Layer.Send writes it, then the
+        # launcher and the eve spend, which sends the NFT to key 1
+        xch_conds = [[Op.CREATE_COIN, ph0, 10000 - 1 - 10], [Op.RESERVE_FEE, 10], create_launcher, assert_ann]
+        eve = Coin(launcher_id, st.puzzle_hash_for_singleton(launcher_id, state(launcher_id, metadata, inner0, royalty).get_tree_hash()), uint64(1))
+        eve_conds = [[Op.CREATE_COIN, ph1, 1, [ph1]]] + ([TRANSFER] if royalty else [])
+        eve_spend = nft_spend(eve, st.lineage_proof_for_coinsol(launcher_spend), launcher_id, metadata, inner0, royalty, eve_conds)
+        mint = sign_bundle([CoinSpend(xch, sp(inner0), sp(solution_for_conditions(xch_conds))), launcher_spend, eve_spend],
+                           [synth0])
+        # key 1 sends it back to key 0
+        c1 = child(eve_spend)
+        conds = [[Op.CREATE_COIN, ph0, 1, [ph0]]] + ([TRANSFER] if royalty else [])
+        t_spend = nft_spend(c1, st.lineage_proof_for_coinsol(eve_spend), launcher_id, metadata, inner1, royalty, conds)
+        transfer = sign_bundle([t_spend], [synth1])
+        # key 0 adds a metadata URI
+        c2 = child(t_spend)
+        conds = [[Op.CREATE_COIN, ph0, 1, [ph0]], [-24, NFT_METADATA_UPDATER, ("mu", "https://example.com/1.json")]]
+        u_spend = nft_spend(c2, st.lineage_proof_for_coinsol(t_spend), launcher_id, metadata, inner0, royalty, conds)
+        update = sign_bundle([u_spend], [synth0])
+        c3 = child(u_spend)
+        out[name] = {
+            "xch_coin": coin_json(xch), "launcher_id": launcher_id.hex(), "metadata": bytes(metadata).hex(),
+            "royalty_basis_points": royalty, "mint": bytes(mint).hex(), "transfer": bytes(transfer).hex(),
+            "update": bytes(update).hex(), "minted": coin_json(c1), "transferred": coin_json(c2),
+            "updated": coin_json(c3),
+        }
+    out["royalty_puzzle_hash"] = royalty_ph.hex()
+    out["keys"] = [bytes(sk0).hex(), bytes(sk1).hex()]
+    write("puzzles/nft/testdata/vectors.json", out)
+
+
 def sim_codes() -> None:
     """sim/codes.go: chia's validation error codes, named in Go."""
     from chia.util.errors import Err
@@ -674,6 +762,7 @@ standard_vectors()
 sign_vectors()
 cat_vectors()
 singleton_vectors()
+nft_vectors()
 sim_codes()
 sim_vectors()
 sim_timelock_vectors()
