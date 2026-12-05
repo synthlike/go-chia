@@ -155,7 +155,9 @@ def puzzle_vectors() -> None:
     import chia_puzzles_py.programs as p
 
     names = ["P2_DELEGATED_PUZZLE_OR_HIDDEN_PUZZLE", "CAT_PUZZLE", "EVERYTHING_WITH_SIGNATURE", "GENESIS_BY_COIN_ID",
-             "DELEGATED_TAIL", "SINGLETON_TOP_LAYER_V1_1", "SINGLETON_LAUNCHER", "P2_SINGLETON", "SETTLEMENT_PAYMENT"]
+             "DELEGATED_TAIL", "SINGLETON_TOP_LAYER_V1_1", "SINGLETON_LAUNCHER", "P2_SINGLETON", "SETTLEMENT_PAYMENT",
+             "NFT_STATE_LAYER", "NFT_OWNERSHIP_LAYER", "NFT_OWNERSHIP_TRANSFER_PROGRAM_ONE_WAY_CLAIM_WITH_ROYALTIES",
+             "NFT_METADATA_UPDATER_DEFAULT"]
     write("puzzles/testdata/hashes.json", {n: getattr(p, n + "_HASH").hex() for n in names})
 
 

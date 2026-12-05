@@ -32,6 +32,10 @@ func TestHashes(t *testing.T) {
 		"SINGLETON_LAUNCHER":                   {SingletonLauncher, SingletonLauncherHash},
 		"P2_SINGLETON":                         {P2Singleton, P2SingletonHash},
 		"SETTLEMENT_PAYMENT":                   {SettlementPayments, SettlementPaymentsHash},
+		"NFT_STATE_LAYER":                      {NFTStateLayer, NFTStateLayerHash},
+		"NFT_OWNERSHIP_LAYER":                  {NFTOwnershipLayer, NFTOwnershipLayerHash},
+		"NFT_OWNERSHIP_TRANSFER_PROGRAM_ONE_WAY_CLAIM_WITH_ROYALTIES": {NFTRoyaltyTransferProgram, NFTRoyaltyTransferProgramHash},
+		"NFT_METADATA_UPDATER_DEFAULT":                                {NFTMetadataUpdater, NFTMetadataUpdaterHash},
 	}
 	if len(cases) != len(want) {
 		t.Errorf("%d puzzles, %d hashes", len(cases), len(want))
