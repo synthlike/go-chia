@@ -22,7 +22,7 @@ supplies (in-memory keys, an HSM, a remote service) signs.
 | `address` | bech32m `xch1…`/`txch1…` addresses, and bech32m of any length |
 | `puzzles` | The compiled puzzles go-chia spends, embedded, with their hashes |
 | `puzzles/standard` | The standard puzzle: synthetic keys, puzzle hashes, addresses, solutions, and `Send` for XCH payments |
-| `puzzles/cat` | CAT2: puzzle hashes, lineage proofs from the parent spend, ring spends, sending, and issuing with the genesis_by_coin_id and everything_with_signature TAILs |
+| `puzzles/cat` | CAT2: puzzle hashes, lineage proofs from the parent spend, ring spends, sending, issuing with the genesis_by_coin_id and everything_with_signature TAILs, and issuing and melting with a singleton (CHIP-0040) |
 | `puzzles/singleton` | singleton_top_layer v1.1: launching, spending, following, melting, and p2_singleton claims |
 | `puzzles/nft` | NFT1: minting, transfers, metadata updates, royalties, assigning to a DID, and following an NFT from its parent's spend |
 | `puzzles/clawback` | Clawback v2 (CHIP-0044): payments the sender can claw back until a deadline, for XCH and CATs |
@@ -86,6 +86,20 @@ bundle, err := sign.SpendBundle(ctx, append(spends, fee...), network.Mainnet, si
 
 `cat.IssueGenesisByCoinID` and `cat.IssueEverythingWithSignature` issue
 new CATs; `cat.SpendAll` spends CATs with any inner puzzles.
+
+With the everything_with_singleton TAIL (CHIP-0040) a singleton, such as
+a DID, controls the supply: it approves each issuance or melt with a
+message, which its spend in the same bundle outputs.
+
+```go
+tail := cat.SingletonTail{LauncherID: d.LauncherID} // a nonce tells apart its CATs
+iss, approval, err := cat.IssueEverythingWithSingleton(wallet, tail, d.InnerPuzzleHash(), xchCoins, 1000, fee, wallet.PuzzleHash())
+didSpend, d, err := did.Message(wallet, d, approval)
+bundle, err := sign.SpendBundle(ctx, append(iss.Spends, didSpend), network.Mainnet, signer)
+
+// later, melt 300 mojos of a coin (or issue more, with a positive delta)
+spends, approval, err := cat.ChangeSupplyWithSingleton(wallet, c, tail, d.InnerPuzzleHash(), -300)
+```
 
 ## Singletons
 
@@ -231,7 +245,8 @@ against itself:
   curry, BLS keys and signatures, spend bundle bytes and JSON,
   conditions, addresses, puzzle hashes, synthetic keys and `AGG_SIG_*`
   messages. They also include signed bundles for standard sends, CAT
-  issuance and transfers, singleton launches, transfers and p2_singleton
+  issuance and transfers, issuances and melts a singleton approves
+  (CHIP-0040), singleton launches, transfers and p2_singleton
   claims, NFT mints, transfers and metadata updates, DID creation,
   transfers, metadata updates and NFT assignment, and four trades
   through offers, at every stage from the offer to the completed trade,
