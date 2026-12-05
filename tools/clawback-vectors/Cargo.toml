@@ -1,0 +1,23 @@
+# Writes puzzles/clawback/testdata/sdk.json from chia-wallet-sdk's
+# ClawbackV2, the reference implementation of CHIP-0044. Run from the
+# go-chia root:
+#
+#   cargo run --manifest-path tools/clawback-vectors/Cargo.toml > puzzles/clawback/testdata/sdk.json
+[package]
+name = "clawback-vectors"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+chia-sdk-driver = { git = "https://github.com/xch-dev/chia-wallet-sdk", rev = "4e2a6c67841c12b6fab98c0d4c4342b03ade74eb" }
+chia-sdk-types = { git = "https://github.com/xch-dev/chia-wallet-sdk", rev = "4e2a6c67841c12b6fab98c0d4c4342b03ade74eb" }
+chia-protocol = "0.54.0"
+chia-bls = "0.54.0"
+clvm-traits = "0.54.0"
+clvm-utils = "0.54.0"
+hex = "0.4.3"
+anyhow = "1"
+serde_json = "1"
+
+[workspace]
