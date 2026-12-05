@@ -97,6 +97,25 @@ def spend_bundle_vectors() -> None:
     })
 
 
+def conditions_vectors() -> None:
+    from chia.types.condition_opcodes import ConditionOpcode
+    from chia.util.hash import std_hash
+
+    opcodes = {op.name: op.value[0] for op in ConditionOpcode}
+    ph, coin_id = b32(), b32()
+    write("conditions/testdata/vectors.json", {
+        "opcodes": opcodes,
+        "puzzle_hash": ph.hex(),
+        "coin_id": coin_id.hex(),
+        "create_coin": bytes(Program.to([51, ph, 1000])).hex(),
+        "create_coin_memo": bytes(Program.to([51, ph, 2**64 - 1, [ph, b"note"]])).hex(),
+        "reserve_fee": bytes(Program.to([52, 0])).hex(),
+        "coin_announcement_id": std_hash(coin_id + b"hello").hex(),
+        "puzzle_announcement_id": std_hash(ph + b"hello").hex(),
+    })
+
+
 chia_vectors()
 bls_vectors()
 spend_bundle_vectors()
+conditions_vectors()
