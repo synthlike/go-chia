@@ -172,9 +172,10 @@ def puzzle_vectors() -> None:
     write("puzzles/testdata/hashes.json", {n: getattr(p, n + "_HASH").hex() for n in names})
 
 
-def sign_bundle(spends, sks) -> object:
+def sign_bundle(spends, sks, validate=True) -> object:
     """Signs coin spends with chia's condition tools and validates the
-    bundle with chia_rs's mempool validation."""
+    bundle with chia_rs's mempool validation, unless validate is false (for
+    half a trade, which is not valid alone)."""
     from chia_rs import AugSchemeMPL, SpendBundle, validate_clvm_and_signature
 
     from chia.consensus.condition_tools import conditions_dict_for_solution, pkm_pairs_for_conditions_dict
@@ -187,7 +188,8 @@ def sign_bundle(spends, sks) -> object:
         for pk, msg in pkm_pairs_for_conditions_dict(conds, cs.coin, C.AGG_SIG_ME_ADDITIONAL_DATA):
             sigs.append(AugSchemeMPL.sign(keys[bytes(pk)], msg))
     sb = SpendBundle(spends, AugSchemeMPL.aggregate(sigs))
-    validate_clvm_and_signature(sb, C.MAX_BLOCK_COST_CLVM, C, 0)
+    if validate:
+        validate_clvm_and_signature(sb, C.MAX_BLOCK_COST_CLVM, C, 0)
     return sb
 
 
@@ -253,6 +255,11 @@ def sign_vectors() -> None:
         "message": msg.hex(),
         "final": {str(op.value[0]): make_aggsig_final_message(op, msg, coin, data).hex() for op in ops},
     })
+
+
+def spend_json(cs) -> dict:
+    return {"coin": coin_json(cs.coin), "puzzle_reveal": "0x" + bytes(cs.puzzle_reveal).hex(),
+            "solution": "0x" + bytes(cs.solution).hex()}
 
 
 def coin_json(c) -> dict:
@@ -362,6 +369,45 @@ def singleton_vectors() -> None:
     })
 
 
+def nft_state(launcher_id, meta, p2, royalty_ph, royalty) -> Program:
+    """An NFT's state layer around p2, with the ownership layer and royalty
+    transfer program (no DID owner) if royalty, in basis points, is set."""
+    from chia.wallet.nft_wallet.nft_puzzle_utils import (
+        DefaultMetadataUpdater, DefaultTransferProgram, MetadataLayer, OwnershipLayer)
+    from chia.wallet.puzzles.puzzle_drivers import UnknownPuzzle
+
+    inner = UnknownPuzzle(known_program=p2)
+    if royalty:
+        inner = OwnershipLayer(current_owner=None, inner_puzzle=inner, transfer_program=DefaultTransferProgram(
+            self_launcher_id=launcher_id, royalty_address=royalty_ph, royalty_basis_points=royalty))
+    return MetadataLayer(inner_puzzle=inner, metadata=meta, metadata_updater=DefaultMetadataUpdater()).program
+
+
+def nft_coin_spend(coin, lineage, launcher_id, meta, p2, royalty_ph, royalty, conds, p2_solution=None):
+    """The spend of an NFT coin whose standard p2 puzzle outputs conds (or
+    takes p2_solution)."""
+    from chia_rs import CoinSpend
+
+    from chia.wallet.puzzles import singleton_top_layer_v1_1 as st
+    from chia.wallet.puzzles.p2_delegated_puzzle_or_hidden_puzzle import solution_for_conditions
+
+    if p2_solution is None:
+        p2_solution = solution_for_conditions(conds)
+    layer_sol = Program.to([[p2_solution]]) if royalty else Program.to([p2_solution])
+    sol = st.solution_for_singleton(lineage, uint64(coin.amount), layer_sol)
+    puzzle = st.puzzle_for_singleton(launcher_id, nft_state(launcher_id, meta, p2, royalty_ph, royalty))
+    return CoinSpend(coin, sp(puzzle), sp(sol))
+
+
+def nft_child(spend) -> Coin:
+    """The NFT coin a spend creates, from its odd CREATE_COIN."""
+    conds = Program.from_serialized(spend.puzzle_reveal).run(Program.from_serialized(spend.solution))
+    out = [Coin(spend.coin.name(), bytes32(c.at("rf").as_atom()), uint64(c.at("rrf").as_int()))
+           for c in conds.as_iter() if c.first().as_int() == 51 and c.at("rrf").as_int() % 2]
+    assert len(out) == 1
+    return out[0]
+
+
 def nft_vectors() -> None:
     """Mint, transfer and metadata update bundles for an NFT with royalties
     and one without the ownership layer, built with chia's NFT layer
@@ -387,31 +433,13 @@ def nft_vectors() -> None:
                            ("sn", 1), ("st", 1)])
     TRANSFER = [-10, None, [], None]
 
-    def layers(launcher_id, p2, royalty):
-        inner = UnknownPuzzle(known_program=p2)
-        if royalty:
-            inner = OwnershipLayer(current_owner=None, inner_puzzle=inner, transfer_program=DefaultTransferProgram(
-                self_launcher_id=launcher_id, royalty_address=royalty_ph, royalty_basis_points=royalty))
-        return inner
-
     def state(launcher_id, meta, p2, royalty):
-        return MetadataLayer(inner_puzzle=layers(launcher_id, p2, royalty), metadata=meta,
-                             metadata_updater=DefaultMetadataUpdater()).program
-
-    def layer_solution(p2_solution, royalty):
-        return Program.to([[p2_solution]]) if royalty else Program.to([p2_solution])
+        return nft_state(launcher_id, meta, p2, royalty_ph, royalty)
 
     def nft_spend(coin, lineage, launcher_id, meta, p2, royalty, conds):
-        sol = st.solution_for_singleton(lineage, uint64(1), layer_solution(solution_for_conditions(conds), royalty))
-        return CoinSpend(coin, sp(st.puzzle_for_singleton(launcher_id, state(launcher_id, meta, p2, royalty))), sp(sol))
+        return nft_coin_spend(coin, lineage, launcher_id, meta, p2, royalty_ph, royalty, conds)
 
-    def child(spend):
-        """The NFT coin a spend creates, as chia reads it."""
-        conds = Program.from_serialized(spend.puzzle_reveal).run(Program.from_serialized(spend.solution))
-        out = [Coin(spend.coin.name(), bytes32(c.at("rf").as_atom()), uint64(c.at("rrf").as_int()))
-               for c in conds.as_iter() if c.first().as_int() == 51 and c.at("rrf").as_int() % 2]
-        assert len(out) == 1
-        return out[0]
+    child = nft_child
 
     out = {}
     for name, royalty in [("royalty", 300), ("plain", 0)]:
@@ -448,6 +476,254 @@ def nft_vectors() -> None:
     out["royalty_puzzle_hash"] = royalty_ph.hex()
     out["keys"] = [bytes(sk0).hex(), bytes(sk1).hex()]
     write("puzzles/nft/testdata/vectors.json", out)
+
+
+def offer_vectors() -> None:
+    """Trades between two keys, alice the maker and bob the taker: a CAT for
+    XCH, an NFT with royalties for XCH and for a CAT, and XCH for an NFT.
+    The maker's and taker's spends are built from chia's primitives in the
+    order go-chia's offer package writes them; the nonces, announcements,
+    serialized offers, bech32 text, offered coins and completion are
+    chia's Offer class, and chia_rs validates each completed trade."""
+    from chia_rs import AugSchemeMPL, CoinSpend, SpendBundle
+
+    from chia.types.condition_opcodes import ConditionOpcode as Op
+    from chia.wallet.cat_wallet.cat_utils import CAT_MOD, SpendableCAT, construct_cat_puzzle, \
+        unsigned_spend_bundle_for_spendable_cats
+    from chia.wallet.lineage_proof import LineageProof
+    from chia.wallet.puzzles import singleton_top_layer_v1_1 as st
+    from chia.wallet.puzzles.p2_delegated_puzzle_or_hidden_puzzle import (
+        DEFAULT_HIDDEN_PUZZLE_HASH, calculate_synthetic_secret_key, puzzle_for_pk, solution_for_conditions)
+    from chia.util.hash import std_hash
+    from chia.wallet.trading.offer import OFFER_MOD, OFFER_MOD_HASH, Offer
+    from chia.wallet.conditions import CreateCoin
+    from chia.wallet.util.puzzle_compression import zdict_for_version
+    from chia.wallet.outer_puzzles import construct_puzzle, match_puzzle
+    from chia.wallet.puzzles.puzzle_drivers import UnknownPuzzle
+
+    keys = [AugSchemeMPL.key_gen(bytes([0x41 + i]) * 32) for i in range(2)]
+    royalty_ph = b32()
+    metadata = Program.to([("u", ["https://example.com/2.png"]), ("h", b"\x09" * 32), ("mu", []), ("lu", []),
+                           ("sn", 1), ("st", 1)])
+
+    def party(sk):
+        inner = puzzle_for_pk(sk.get_g1())
+        return {"inner": inner, "ph": inner.get_tree_hash(),
+                "synth": calculate_synthetic_secret_key(sk, DEFAULT_HIDDEN_PUZZLE_HASH),
+                "xch": [], "cats": [], "nfts": []}
+
+    alice, bob = party(keys[0]), party(keys[1])
+    alice["xch"] = [Coin(b32(), alice["ph"], uint64(10_000_000))]
+    bob["xch"] = [Coin(b32(), bob["ph"], uint64(10_000_000))]
+
+    def give_cat(p, asset, amount):
+        parent = Coin(b32(), construct_cat_puzzle(CAT_MOD, asset, p["inner"]).get_tree_hash(), uint64(amount))
+        coin = Coin(parent.name(), parent.puzzle_hash, uint64(amount))
+        p["cats"].append({"coin": coin, "asset": asset, "lineage": LineageProof(parent.parent_coin_info, p["ph"],
+                                                                                   uint64(amount))})
+
+    cat_a, cat_b = b32(), b32()
+    give_cat(alice, cat_a, 600)
+    give_cat(alice, cat_a, 400)
+    give_cat(bob, cat_b, 300)
+
+    def mint(p, bps):
+        """An NFT minted to p, with its eve spend."""
+        origin = Coin(b32(), b32(), uint64(1))
+        launcher_id = Coin(origin.name(), st.SINGLETON_LAUNCHER_HASH, uint64(1)).name()
+        state = nft_state(launcher_id, metadata, p["inner"], royalty_ph, bps)
+        _, launcher_spend = st.launch_conditions_and_coinsol(origin, state, [], uint64(1))
+        eve = Coin(launcher_id, st.puzzle_hash_for_singleton(launcher_id, state.get_tree_hash()), uint64(1))
+        eve_spend = nft_coin_spend(eve, st.lineage_proof_for_coinsol(launcher_spend), launcher_id, metadata,
+                                   p["inner"], royalty_ph, bps, [[Op.CREATE_COIN, p["ph"], 1, [p["ph"]]],
+                                                                  [-10, None, [], None]])
+        p["nfts"].append({"launcher_id": launcher_id, "bps": bps, "parent": eve_spend, "coin": nft_child(eve_spend)})
+
+    mint(alice, 500)
+    mint(bob, 300)
+    nft1, nft2 = alice["nfts"][0], bob["nfts"][0]
+
+    # assets: (kind, id, bps) with the settlement puzzle and chia's driver
+    def settlement(asset):
+        kind, aid, bps = asset
+        if kind == "xch":
+            return OFFER_MOD
+        if kind == "cat":
+            return construct_cat_puzzle(CAT_MOD, aid, OFFER_MOD)
+        return st.puzzle_for_singleton(aid, nft_state(aid, metadata, OFFER_MOD, royalty_ph, bps))
+
+    def driver(asset):
+        d = match_puzzle(UnknownPuzzle(known_program=settlement(asset)))
+        assert d is not None and construct_puzzle(d, OFFER_MOD) == settlement(asset)
+        return d
+
+    def key(asset):
+        return None if asset[0] == "xch" else asset[1]
+
+    XCH = ("xch", None, 0)
+
+    def make(p, entries, fee):
+        """go-chia's offer.build: entries are (asset, give, amount)."""
+        receive = p["ph"]
+        offer_split = sum(1 for a, g, _ in entries if a[0] == "nft" and a[2] and g)
+        request_split = sum(1 for a, g, _ in entries if a[0] == "nft" and a[2] and not g)
+        gives_xch = any(g and a[0] == "xch" for a, g, _ in entries)
+        prices = [[amt // offer_split, settlement(a).get_tree_hash()]
+                  for a, g, amt in entries if not g and a[0] != "nft" and offer_split > 0]
+        required = [a for a, g, _ in entries if not g and a[0] == "nft" and a[2]]
+        royalties = {}
+        for a, g, amt in entries:
+            if g and a[0] != "nft" and request_split > 0:
+                royalties[key(a)] = [(r[1], CreateCoin(royalty_ph, uint64(amt // request_split * r[2] // 10000),
+                                                       [royalty_ph])) for r in required]
+        offered = []
+        for a, g, _ in entries:
+            if g:
+                if a[0] == "xch":
+                    offered += p["xch"]
+                elif a[0] == "nft":
+                    offered += [n["coin"] for n in p["nfts"] if n["launcher_id"] == a[1]]
+                else:
+                    offered += [c["coin"] for c in p["cats"] if c["asset"] == a[1]]
+        requested = {key(a): [CreateCoin(receive, uint64(amt), [receive] if a[0] != "xch" else [])]
+                     for a, g, amt in entries if not g}
+        drivers = {key(a): driver(a) for a, _, _ in entries if a[0] != "xch"}
+        notarized = Offer.notarize_payments(requested, offered)
+        asserts = [a.to_program() for a in Offer.calculate_announcements(notarized, drivers)]
+        for a, g, _ in entries:
+            for lid, pay in royalties.get(key(a), []):
+                if pay.amount > 0:
+                    msg = Program.to((lid, [pay.as_condition_args()])).get_tree_hash()
+                    asserts.append(Program.to([Op.ASSERT_PUZZLE_ANNOUNCEMENT,
+                                               std_hash(settlement(a).get_tree_hash() + msg)]))
+
+        def standard_send(coins, pays, fee, extra):
+            conds = [[Op.CREATE_COIN, ph, amt] for ph, amt in pays]
+            left = sum(c.amount for c in coins) - sum(amt for _, amt in pays) - fee
+            if left > 0:
+                conds.append([Op.CREATE_COIN, receive, left])
+            if fee > 0:
+                conds.append([Op.RESERVE_FEE, fee])
+            conds += extra
+            out = [CoinSpend(coins[0], sp(p["inner"]), sp(solution_for_conditions(conds)))]
+            out += [CoinSpend(c, sp(p["inner"]), sp(solution_for_conditions(
+                [[Op.ASSERT_CONCURRENT_SPEND, coins[0].name()]]))) for c in coins[1:]]
+            return out
+
+        def settle_cat(asset, coin, parent, solution):
+            lineage = LineageProof(parent.coin.parent_coin_info, p["ph"], uint64(parent.coin.amount))
+            return list(unsigned_spend_bundle_for_spendable_cats(
+                CAT_MOD, [SpendableCAT(coin, asset, OFFER_MOD, solution, lineage_proof=lineage)]).coin_spends)
+
+        spends = []
+        for a, g, amt in entries:
+            if not g:
+                continue
+            if a[0] == "nft":
+                n = [n for n in p["nfts"] if n["launcher_id"] == a[1]][0]
+                conds = [[Op.CREATE_COIN, OFFER_MOD_HASH, 1, [OFFER_MOD_HASH]]]
+                if a[2]:
+                    conds.append([-10, None, [pr for pr in prices if pr[0] * a[2] // 10000 != 0], None])
+                these = [nft_coin_spend(n["coin"], st.lineage_proof_for_coinsol(n["parent"]), a[1], metadata,
+                                        p["inner"], royalty_ph, a[2], conds + asserts)]
+            else:
+                pays = [(OFFER_MOD_HASH, amt)]
+                total = sum(pay.amount for _, pay in royalties.get(key(a), []))
+                if total > 0:
+                    pays.append((OFFER_MOD_HASH, total))
+                if a[0] == "xch":
+                    these = standard_send(p["xch"], pays, fee, asserts)
+                else:
+                    cats = [c for c in p["cats"] if c["asset"] == a[1]]
+                    conds = [[Op.CREATE_COIN, ph, x] for ph, x in pays]
+                    left = sum(c["coin"].amount for c in cats) - sum(x for _, x in pays)
+                    if left > 0:
+                        conds.append([Op.CREATE_COIN, receive, left, [receive]])
+                    conds += asserts
+                    these = list(unsigned_spend_bundle_for_spendable_cats(CAT_MOD, [
+                        SpendableCAT(c["coin"], a[1], p["inner"],
+                                     solution_for_conditions(conds if i == 0 else []), lineage_proof=c["lineage"])
+                        for i, c in enumerate(cats)]).coin_spends)
+                if total > 0:
+                    sol = Program.to([(lid, [pay.as_condition_args()])
+                                      for lid, pay in royalties[key(a)] if pay.amount > 0])
+                    ph = settlement(a).get_tree_hash()
+                    for parent in list(these):
+                        conds = Program.from_serialized(parent.puzzle_reveal).run(
+                            Program.from_serialized(parent.solution))
+                        for c in conds.as_iter():
+                            if c.first().as_int() == 51 and c.at("rf").as_atom() == ph and \
+                                    c.at("rrf").as_int() == total:
+                                coin = Coin(parent.coin.name(), ph, uint64(total))
+                                if a[0] == "xch":
+                                    these.append(CoinSpend(coin, sp(OFFER_MOD), sp(sol)))
+                                else:
+                                    these += settle_cat(a[1], coin, parent, sol)
+            if fee > 0 and not gives_xch:
+                these += standard_send(p["xch"], [], fee, [[Op.ASSERT_CONCURRENT_SPEND, these[0].coin.name()]])
+                fee = 0
+            spends += these
+        bundle = sign_bundle(spends, [p["synth"]], validate=False)
+        all_drivers = {**drivers}
+        return Offer(notarized, bundle, all_drivers)
+
+    def asset_of(aid, drivers):
+        if aid is None:
+            return XCH
+        d = drivers[aid]
+        if d.type() == "CAT":
+            return ("cat", aid, 0)
+        tp = d.also().also()
+        if tp is None:
+            return ("nft", aid, 0)
+        bps = tp["transfer_program"]["royalty_percentage"]
+        return ("nft", aid, int.from_bytes(bps, "big") if isinstance(bps, bytes) else int(bps))
+
+    def wallet_json(p):
+        return {"xch": [coin_json(c) for c in p["xch"]],
+                "cats": [{"coin": coin_json(c["coin"]), "asset_id": c["asset"].hex(),
+                          "lineage": {"parent_parent_coin_info": c["lineage"].parent_name.hex(),
+                                      "parent_inner_puzzle_hash": c["lineage"].inner_puzzle_hash.hex(),
+                                      "parent_amount": c["lineage"].amount}} for c in p["cats"]],
+                "nfts": [{"parent_spend": spend_json(n["parent"]), "coin": coin_json(n["coin"])} for n in p["nfts"]]}
+
+    def amounts(entries, give):
+        return [{"kind": a[0], "id": a[1].hex() if a[1] else None, "amount": amt}
+                for a, g, amt in entries if g == give]
+
+    trades = []
+    nft1_asset, nft2_asset = ("nft", nft1["launcher_id"], 500), ("nft", nft2["launcher_id"], 300)
+    for name, entries, maker_fee, taker_fee in [
+        ("cat_for_xch", [(("cat", cat_a, 0), True, 300), (XCH, False, 50_000)], 7, 3),
+        ("nft_for_xch", [(nft1_asset, True, 1), (XCH, False, 100_000)], 0, 0),
+        ("xch_for_nft", [(XCH, True, 200_000), (nft2_asset, False, 1)], 0, 0),
+        ("nft_for_cat", [(nft1_asset, True, 1), (("cat", cat_b, 0), False, 100)], 0, 0),
+    ]:
+        o = make(alice, entries, maker_fee)
+        drivers = {key(a): driver(a) for a, _, _ in entries if a[0] != "xch"}
+        o = Offer(o.requested_payments, o._bundle, drivers)
+        take = [(asset_of(aid, drivers), v < 0, abs(v)) for aid, v in o.arbitrage().items() if v != 0]
+        counter = make(bob, take, taker_fee)
+        both = Offer.aggregate([o, Offer(counter.requested_payments, counter._bundle, drivers)])
+        complete = both.to_valid_spend(arbitrage_ph=bob["ph"])
+        # chia_rs validates the completed trade
+        from chia_rs import validate_clvm_and_signature
+        from chia.consensus.default_constants import DEFAULT_CONSTANTS as C
+        validate_clvm_and_signature(SpendBundle(complete.coin_spends, complete.aggregated_signature),
+                                    C.MAX_BLOCK_COST_CLVM, C, 0)
+        assert Offer.from_bech32(o.to_bech32()).name() == o.name()
+        trades.append({"name": name, "gives": amounts(entries, True), "wants": amounts(entries, False),
+                       "maker_fee": maker_fee, "taker_fee": taker_fee, "offer": bytes(o).hex(),
+                       "offer_bech32": o.to_bech32(), "counter": bytes(counter).hex(),
+                       "complete": bytes(complete).hex()})
+
+    # chia's nonce, which sorts the coins by ID
+    nonce_coins = alice["xch"] + bob["xch"] + [c["coin"] for c in alice["cats"] + bob["cats"]]
+    nonce = Offer.notarize_payments({None: [CreateCoin(alice["ph"], uint64(1))]}, nonce_coins)[None][0].nonce
+    write("offer/testdata/vectors.json", {
+        "nonce_coins": [coin_json(c) for c in nonce_coins], "nonce": nonce.hex(),
+        "keys": [bytes(k).hex() for k in keys], "alice": wallet_json(alice), "bob": wallet_json(bob),
+        "zdict_sha256": std_hash(zdict_for_version(6)).hex(), "trades": trades})
 
 
 def sim_codes() -> None:
@@ -774,6 +1050,7 @@ sign_vectors()
 cat_vectors()
 singleton_vectors()
 nft_vectors()
+offer_vectors()
 sim_codes()
 sim_vectors()
 sim_timelock_vectors()
