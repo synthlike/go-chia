@@ -158,7 +158,10 @@ func TestVectors(t *testing.T) {
 					t.Errorf("offers %d of %s, want %d", offered[g.Asset.ID], g.Asset, g.Amount)
 				}
 			}
-			requested := o.RequestedAmounts()
+			requested, err := o.RequestedAmounts()
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, w := range assets(tr.Wants) {
 				if requested[w.Asset.ID] != w.Amount {
 					t.Errorf("asks for %d of %s, want %d", requested[w.Asset.ID], w.Asset, w.Amount)
