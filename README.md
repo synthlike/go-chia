@@ -30,6 +30,7 @@ service) signs.
 | `puzzles/clawback` | Clawback v2 (CHIP-0044): payments the sender can claw back until a deadline, for XCH and CATs |
 | `puzzles/did` | DID1 (CHIP-0004): creating, transfers, metadata updates, approving NFTs, and following a DID from its parent's spend |
 | `offer` | Offers: making, `offer1…` text, taking, aggregating and completing trades of XCH, CATs and NFTs, with royalties |
+| `wallet` | A wallet's derived keys (lookup by puzzle hash, a signer for them, watch-only), discovering the indices in use, classifying coins (XCH, CAT, NFT, DID, singleton, clawback), and explaining what a bundle does to the wallet before signing it |
 | `sign` | Finds the signatures a bundle needs, signs through a `Signer`, and verifies |
 | `rpc` | Client for the full node RPC API: coin records, spends, fee estimates, `push_tx` |
 | `sim` | A coin-set simulator: validates spend bundles as the mempool does, and farms blocks, so drivers can be tested without a node |
@@ -66,6 +67,31 @@ status, err := node.PushTx(ctx, bundle) // rpc.StatusSuccess
 
 A watch-only wallet or an indexer derives the same addresses from the
 master public key alone, with `keys.WalletPublicKey(masterPK, i)`.
+
+## Wallets
+
+`wallet.Keys` holds a wallet's derived keys. It signs anything the
+wallet's standard puzzles own, and `wallet.Explain` says what a bundle
+does before it does:
+
+```go
+k := wallet.FromMaster(master) // or wallet.WatchOnly(masterPK)
+used, err := wallet.Discover(ctx, node, k, 100) // indices in use, by puzzle hash and hint
+
+// a coin found by puzzle hash or hint: what is it, and whose?
+parent, err := node.ParentSpend(ctx, r.Coin)
+info, err := wallet.Classify(parent, r.Coin) // info.Kind, info.ID, info.Owner, info.Clawback
+mine := k.Owns(info.Owner)
+
+// a bundle someone else built, such as a service's or a counterparty's
+e, err := wallet.Explain(bundle.CoinSpends, k, network.Mainnet)
+for _, c := range e.Changes {
+	fmt.Println(c) // e.g. -301000 XCH, +250 CAT 7108…
+}
+// e.Fee, e.Supply (CAT issuances and melts), e.Unmatched (needs spends
+// outside the bundle), e.Signatures (and whether each is the wallet's)
+signed, err := sign.SpendBundle(ctx, bundle.CoinSpends, network.Mainnet, k)
+```
 
 ## Sending a CAT
 
@@ -291,8 +317,10 @@ cargo run --manifest-path tools/clawback-vectors/Cargo.toml > puzzles/clawback/t
 
 ## Not covered
 
-- Keys: mnemonic passphrases, which chia does not use, and searching a
-  wallet's indices for the key of a puzzle hash.
+- Keys: mnemonic passphrases, which chia does not use.
+- `wallet.Explain` does not check messages (`SEND_MESSAGE` and
+  `RECEIVE_MESSAGE`) or time locks, and sees a clawback only where the
+  bundle creates it.
 - Coin selection, fee choice and tracking pending transactions are up to
   the application; `rpc.Client.FeeEstimate` helps with fees.
 - There are no drivers yet for vaults, the original clawback, or the v1.0
