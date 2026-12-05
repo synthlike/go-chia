@@ -27,6 +27,13 @@ def b32() -> bytes32:
     return bytes32(bytes(rng.getrandbits(8) for _ in range(32)))
 
 
+def sp(p: Program) -> object:
+    """p as the SerializedProgram coin spends hold."""
+    from chia.types.blockchain_format.serialized_program import SerializedProgram
+
+    return SerializedProgram.from_bytes(bytes(p))
+
+
 def write(rel: str, data: object) -> None:
     path = os.path.join(REPO, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -142,6 +149,89 @@ def puzzle_vectors() -> None:
     write("puzzles/testdata/hashes.json", {n: getattr(p, n + "_HASH").hex() for n in names})
 
 
+def sign_bundle(spends, sks) -> object:
+    """Signs coin spends with chia's condition tools and validates the
+    bundle with chia_rs's mempool validation."""
+    from chia_rs import AugSchemeMPL, SpendBundle, validate_clvm_and_signature
+
+    from chia.consensus.condition_tools import conditions_dict_for_solution, pkm_pairs_for_conditions_dict
+    from chia.consensus.default_constants import DEFAULT_CONSTANTS as C
+
+    keys = {bytes(sk.get_g1()): sk for sk in sks}
+    sigs = []
+    for cs in spends:
+        conds = conditions_dict_for_solution(cs.puzzle_reveal, cs.solution, C.MAX_BLOCK_COST_CLVM)
+        for pk, msg in pkm_pairs_for_conditions_dict(conds, cs.coin, C.AGG_SIG_ME_ADDITIONAL_DATA):
+            sigs.append(AugSchemeMPL.sign(keys[bytes(pk)], msg))
+    sb = SpendBundle(spends, AugSchemeMPL.aggregate(sigs))
+    validate_clvm_and_signature(sb, C.MAX_BLOCK_COST_CLVM, C, 0)
+    return sb
+
+
+def standard_vectors() -> None:
+    from chia_rs import AugSchemeMPL, CoinSpend
+
+    from chia.types.condition_opcodes import ConditionOpcode as Op
+    from chia.util.bech32m import encode_puzzle_hash
+    from chia.wallet.puzzles.p2_delegated_puzzle_or_hidden_puzzle import (
+        DEFAULT_HIDDEN_PUZZLE_HASH,
+        calculate_synthetic_public_key,
+        calculate_synthetic_secret_key,
+        puzzle_for_pk,
+        solution_for_conditions,
+    )
+
+    keys = []
+    sks = []
+    for seed in [b"\x11", b"\x22"]:
+        sk = AugSchemeMPL.key_gen(seed * 32)
+        pk = sk.get_g1()
+        ph = puzzle_for_pk(pk).get_tree_hash()
+        synth_sk = calculate_synthetic_secret_key(sk, DEFAULT_HIDDEN_PUZZLE_HASH)
+        sks.append(synth_sk)
+        keys.append({
+            "sk": bytes(sk).hex(), "pk": bytes(pk).hex(),
+            "synthetic_pk": bytes(calculate_synthetic_public_key(pk, DEFAULT_HIDDEN_PUZZLE_HASH)).hex(),
+            "synthetic_sk": bytes(synth_sk).hex(),
+            "puzzle": bytes(puzzle_for_pk(pk)).hex(), "puzzle_hash": ph.hex(),
+            "address": encode_puzzle_hash(ph, "xch"), "testnet_address": encode_puzzle_hash(ph, "txch"),
+        })
+    ph0 = bytes32.fromhex(keys[0]["puzzle_hash"])
+    ph1 = bytes32.fromhex(keys[1]["puzzle_hash"])
+    puzzle = puzzle_for_pk(AugSchemeMPL.key_gen(b"\x11" * 32).get_g1())
+    coins = [Coin(b32(), ph0, uint64(1000)), Coin(b32(), ph0, uint64(500))]
+    # the spends standard.Layer.Send makes for: pay 1200 to ph1 (hinted), fee 100, change to ph0
+    primary = [[Op.CREATE_COIN, ph1, 1200, [ph1]], [Op.CREATE_COIN, ph0, 200], [Op.RESERVE_FEE, 100]]
+    other = [[Op.ASSERT_CONCURRENT_SPEND, coins[0].name()]]
+    spends = [CoinSpend(coins[0], sp(puzzle), sp(solution_for_conditions(primary))),
+              CoinSpend(coins[1], sp(puzzle), sp(solution_for_conditions(other)))]
+    sb = sign_bundle(spends, sks[:1])
+    write("puzzles/standard/testdata/vectors.json", {
+        "keys": keys,
+        "coins": [{"parent_coin_info": "0x" + c.parent_coin_info.hex(), "puzzle_hash": "0x" + c.puzzle_hash.hex(),
+                   "amount": c.amount} for c in coins],
+        "bundle": bytes(sb).hex(),
+    })
+
+
+def sign_vectors() -> None:
+    from chia.consensus.condition_tools import agg_sig_additional_data, make_aggsig_final_message
+    from chia.consensus.default_constants import DEFAULT_CONSTANTS as C
+    from chia.types.condition_opcodes import ConditionOpcode as Op
+
+    coin = Coin(b32(), b32(), uint64(123456))
+    data = agg_sig_additional_data(C.AGG_SIG_ME_ADDITIONAL_DATA)
+    msg = b"message"
+    ops = [Op.AGG_SIG_PARENT, Op.AGG_SIG_PUZZLE, Op.AGG_SIG_AMOUNT, Op.AGG_SIG_PUZZLE_AMOUNT,
+           Op.AGG_SIG_PARENT_AMOUNT, Op.AGG_SIG_PARENT_PUZZLE, Op.AGG_SIG_ME]
+    write("sign/testdata/messages.json", {
+        "coin": {"parent_coin_info": "0x" + coin.parent_coin_info.hex(), "puzzle_hash": "0x" + coin.puzzle_hash.hex(),
+                 "amount": coin.amount},
+        "message": msg.hex(),
+        "final": {str(op.value[0]): make_aggsig_final_message(op, msg, coin, data).hex() for op in ops},
+    })
+
+
 chia_vectors()
 bls_vectors()
 spend_bundle_vectors()
@@ -149,3 +239,5 @@ conditions_vectors()
 address_vectors()
 network_vectors()
 puzzle_vectors()
+standard_vectors()
+sign_vectors()
