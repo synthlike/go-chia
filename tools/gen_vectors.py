@@ -169,7 +169,7 @@ def puzzle_vectors() -> None:
              "DELEGATED_TAIL", "SINGLETON_TOP_LAYER_V1_1", "SINGLETON_LAUNCHER", "P2_SINGLETON", "SETTLEMENT_PAYMENT",
              "NFT_STATE_LAYER", "NFT_OWNERSHIP_LAYER", "NFT_OWNERSHIP_TRANSFER_PROGRAM_ONE_WAY_CLAIM_WITH_ROYALTIES",
              "NFT_METADATA_UPDATER_DEFAULT", "DID_INNERPUZ",
-             "P2_1_OF_N", "AUGMENTED_CONDITION"]
+             "P2_1_OF_N", "AUGMENTED_CONDITION", "EVERYTHING_WITH_SINGLETON"]
     write("puzzles/testdata/hashes.json", {n: getattr(p, n + "_HASH").hex() for n in names})
 
 

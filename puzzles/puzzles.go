@@ -40,6 +40,11 @@ var (
 	EverythingWithSignature     = load("everything_with_signature")
 	EverythingWithSignatureHash = chia.MustBytes32("1720d13250a7c16988eaf530331cefa9dd57a76b2c82236bec8bbbff91499b89")
 
+	// EverythingWithSingleton is the TAIL that allows any issuance or
+	// melt a singleton approves with a message (CHIP-0040).
+	EverythingWithSingleton     = load("everything_with_singleton")
+	EverythingWithSingletonHash = chia.MustBytes32("0876da2005fe6262d4504c27a1b6379227aba8adbbad3758cb0e329a4e74c6cc")
+
 	// GenesisByCoinID is the TAIL that allows a single issuance, from one
 	// coin.
 	GenesisByCoinID     = load("genesis_by_coin_id")
