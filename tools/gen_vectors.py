@@ -293,6 +293,52 @@ def cat_vectors() -> None:
     })
 
 
+def singleton_vectors() -> None:
+    from chia_rs import AugSchemeMPL, CoinSpend
+
+    from chia.types.condition_opcodes import ConditionOpcode as Op
+    from chia.wallet.puzzles.p2_delegated_puzzle_or_hidden_puzzle import (
+        DEFAULT_HIDDEN_PUZZLE_HASH, calculate_synthetic_secret_key, puzzle_for_pk, solution_for_conditions)
+    from chia.wallet.puzzles import singleton_top_layer_v1_1 as st
+
+    sk0 = AugSchemeMPL.key_gen(b"\x11" * 32)
+    sk1 = AugSchemeMPL.key_gen(b"\x22" * 32)
+    synth0 = calculate_synthetic_secret_key(sk0, DEFAULT_HIDDEN_PUZZLE_HASH)
+    synth1 = calculate_synthetic_secret_key(sk1, DEFAULT_HIDDEN_PUZZLE_HASH)
+    inner0, inner1 = puzzle_for_pk(sk0.get_g1()), puzzle_for_pk(sk1.get_g1())
+    ph0, ph1 = inner0.get_tree_hash(), inner1.get_tree_hash()
+
+    # launch: the XCH coin creates the launcher, change and fee, in the
+    # order standard.Layer.Send writes them, then asserts the announcement
+    xch = Coin(b32(), ph0, uint64(10000))
+    (create_launcher, assert_ann), launcher_spend = st.launch_conditions_and_coinsol(xch, inner0, [], uint64(1))
+    xch_conds = [create_launcher, [Op.CREATE_COIN, ph0, 9989], [Op.RESERVE_FEE, 10], assert_ann]
+    launch = sign_bundle([CoinSpend(xch, sp(inner0), sp(solution_for_conditions(xch_conds))), launcher_spend], [synth0])
+    launcher_id = launcher_spend.coin.name()
+
+    # the eve coin goes to key 1
+    eve = Coin(launcher_id, st.puzzle_hash_for_singleton(launcher_id, ph0), uint64(1))
+    eve_sol = st.solution_for_singleton(st.lineage_proof_for_coinsol(launcher_spend), uint64(1),
+                                        solution_for_conditions([[Op.CREATE_COIN, ph1, 1, [ph1]]]))
+    eve_spend = CoinSpend(eve, sp(st.puzzle_for_singleton(launcher_id, inner0)), sp(eve_sol))
+    transfer = sign_bundle([eve_spend], [synth0])
+
+    # key 1 claims a p2_singleton coin and sends it to key 0
+    child = Coin(eve.name(), st.puzzle_hash_for_singleton(launcher_id, ph1), uint64(1))
+    p2 = Coin(b32(), st.pay_to_singleton_puzzle(launcher_id).get_tree_hash(), uint64(5000))
+    assertion, announcement, claim_spend = st.claim_p2_singleton(p2, ph1, launcher_id)
+    child_conds = [[Op.CREATE_COIN, ph1, 1, [ph1]], [Op.CREATE_COIN, ph0, 5000], announcement, assertion]
+    child_sol = st.solution_for_singleton(st.lineage_proof_for_coinsol(eve_spend), uint64(1),
+                                          solution_for_conditions(child_conds))
+    child_spend = CoinSpend(child, sp(st.puzzle_for_singleton(launcher_id, inner1)), sp(child_sol))
+    claim = sign_bundle([child_spend, claim_spend], [synth1])
+    write("puzzles/singleton/testdata/vectors.json", {
+        "xch_coin": coin_json(xch), "launcher_id": launcher_id.hex(), "launch": bytes(launch).hex(),
+        "transfer": bytes(transfer).hex(), "p2_coin": coin_json(p2), "claim": bytes(claim).hex(),
+        "p2_puzzle_hash": p2.puzzle_hash.hex(),
+    })
+
+
 chia_vectors()
 bls_vectors()
 spend_bundle_vectors()
@@ -303,3 +349,4 @@ puzzle_vectors()
 standard_vectors()
 sign_vectors()
 cat_vectors()
+singleton_vectors()
