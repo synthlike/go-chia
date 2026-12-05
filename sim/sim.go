@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"slices"
 	"sort"
+	"sync"
 
 	"github.com/synthlike/go-chia/chia"
 	"github.com/synthlike/go-chia/network"
@@ -35,7 +36,10 @@ const (
 // The mempool takes every valid bundle: it is never full, so it has no fee
 // rules but replacement's. It does not deduplicate identical spends or
 // fast-forward singleton spends.
+//
+// A Sim is safe for concurrent use.
 type Sim struct {
+	mu        sync.Mutex
 	net       network.Network
 	forks     Forks
 	blockTime uint64
@@ -46,6 +50,8 @@ type Sim struct {
 	mempool   []*item
 	pending   []*item // waiting for a height, or for a replacement to be possible
 	minted    uint64
+	// the cost and fees of the latest block
+	lastCost, lastFees uint64
 }
 
 type record struct {
@@ -109,13 +115,23 @@ func New(opts ...Option) *Sim {
 func (s *Sim) Network() network.Network { return s.net }
 
 // Height is the latest block's height.
-func (s *Sim) Height() uint32 { return s.height }
+func (s *Sim) Height() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.height
+}
 
 // Timestamp is the latest block's timestamp.
-func (s *Sim) Timestamp() uint64 { return s.timestamp }
+func (s *Sim) Timestamp() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.timestamp
+}
 
 // Mint adds a coin to the latest block, out of nothing.
 func (s *Sim) Mint(puzzleHash chia.Bytes32, amount uint64) chia.Coin {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.minted++
 	parent := sha256.Sum256(binary.BigEndian.AppendUint64([]byte("sim mint"), s.minted))
 	c := chia.Coin{ParentCoinInfo: parent, PuzzleHash: puzzleHash, Amount: amount}
@@ -140,6 +156,8 @@ type Status = string
 // replace, is kept and retried after each block: rpc.StatusPending, with
 // the reason as the error. Any other bundle is rejected with an *Error.
 func (s *Sim) PushTx(sb chia.SpendBundle) (Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	id := sb.ID()
 	if slices.ContainsFunc(s.mempool, func(it *item) bool { return it.id == id }) {
 		return rpc.StatusSuccess, nil
@@ -310,13 +328,23 @@ type Block struct {
 
 // Farm makes the next block, BlockTime seconds after the latest one, from
 // the mempool.
-func (s *Sim) Farm() Block { return s.FarmAfter(s.blockTime) }
+func (s *Sim) Farm() Block {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.farm(s.blockTime)
+}
 
 // FarmAfter makes the next block, seconds after the latest one, from the
 // mempool: its items with the highest fee per cost first, as many as fit
 // in MaxBlockCost. Afterwards the mempool drops the items the new block
 // expired, and retries the pending ones.
 func (s *Sim) FarmAfter(seconds uint64) Block {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.farm(seconds)
+}
+
+func (s *Sim) farm(seconds uint64) Block {
 	items := slices.Clone(s.mempool)
 	sort.SliceStable(items, func(i, j int) bool {
 		a, b := items[i], items[j]
@@ -325,13 +353,14 @@ func (s *Sim) FarmAfter(seconds uint64) Block {
 	s.height++
 	s.timestamp += seconds
 	b := Block{Height: s.height, Timestamp: s.timestamp}
-	var cost uint64
+	var cost, fees uint64
 	included := map[*item]bool{}
 	for _, it := range items {
 		if cost+it.cost() > MaxBlockCost {
 			continue
 		}
 		cost += it.cost()
+		fees += it.fee
 		included[it] = true
 		b.Bundles = append(b.Bundles, it.bundle)
 		for _, sp := range it.conds.Spends {
@@ -348,6 +377,7 @@ func (s *Sim) FarmAfter(seconds uint64) Block {
 			b.Removals = append(b.Removals, cs.Coin)
 		}
 	}
+	s.lastCost, s.lastFees = cost, fees
 	s.mempool = slices.DeleteFunc(s.mempool, func(it *item) bool {
 		return included[it] ||
 			(it.assertBeforeSeconds != nil && *it.assertBeforeSeconds <= s.timestamp) ||
@@ -363,14 +393,18 @@ func (s *Sim) FarmAfter(seconds uint64) Block {
 
 // FarmBlocks makes n blocks.
 func (s *Sim) FarmBlocks(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for range n {
-		s.Farm()
+		s.farm(s.blockTime)
 	}
 }
 
 // Mempool is the bundles waiting for the next block, in the order they
 // arrived.
 func (s *Sim) Mempool() []chia.SpendBundle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	r := make([]chia.SpendBundle, len(s.mempool))
 	for i, it := range s.mempool {
 		r[i] = it.bundle
@@ -380,6 +414,8 @@ func (s *Sim) Mempool() []chia.SpendBundle {
 
 // Pending is the bundles kept to retry after the next block.
 func (s *Sim) Pending() []chia.SpendBundle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	r := make([]chia.SpendBundle, len(s.pending))
 	for i, it := range s.pending {
 		r[i] = it.bundle
@@ -389,6 +425,8 @@ func (s *Sim) Pending() []chia.SpendBundle {
 
 // CoinRecord is the record of the coin with this ID.
 func (s *Sim) CoinRecord(id chia.Bytes32) (rpc.CoinRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	r, ok := s.coins[id]
 	if !ok {
 		return rpc.CoinRecord{}, false
@@ -397,6 +435,8 @@ func (s *Sim) CoinRecord(id chia.Bytes32) (rpc.CoinRecord, bool) {
 }
 
 func (s *Sim) query(q rpc.CoinQuery, match func(*record) bool) []rpc.CoinRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var out []rpc.CoinRecord
 	for _, id := range s.order {
 		r := s.coins[id]
@@ -421,6 +461,17 @@ func (s *Sim) CoinRecordsByHint(hint chia.Bytes32, q rpc.CoinQuery) []rpc.CoinRe
 	return s.query(q, func(r *record) bool { return string(r.hint) == string(hint[:]) })
 }
 
+// CoinRecordsByPuzzleHashes are the records of the coins locked by any of
+// phs.
+func (s *Sim) CoinRecordsByPuzzleHashes(phs []chia.Bytes32, q rpc.CoinQuery) []rpc.CoinRecord {
+	return s.query(q, func(r *record) bool { return slices.Contains(phs, r.Coin.PuzzleHash) })
+}
+
+// CoinRecordsByNames are the records of the coins with these IDs.
+func (s *Sim) CoinRecordsByNames(ids []chia.Bytes32, q rpc.CoinQuery) []rpc.CoinRecord {
+	return s.query(q, func(r *record) bool { return slices.Contains(ids, r.Coin.ID()) })
+}
+
 // CoinRecordsByParentIDs are the records of the children of these coins.
 func (s *Sim) CoinRecordsByParentIDs(ids []chia.Bytes32, q rpc.CoinQuery) []rpc.CoinRecord {
 	return s.query(q, func(r *record) bool { return slices.Contains(ids, r.Coin.ParentCoinInfo) })
@@ -428,6 +479,8 @@ func (s *Sim) CoinRecordsByParentIDs(ids []chia.Bytes32, q rpc.CoinQuery) []rpc.
 
 // PuzzleAndSolution is how a spent coin was spent.
 func (s *Sim) PuzzleAndSolution(id chia.Bytes32) (chia.CoinSpend, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	r, ok := s.coins[id]
 	if !ok || r.spend == nil {
 		return chia.CoinSpend{}, false
