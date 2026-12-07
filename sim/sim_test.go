@@ -9,6 +9,7 @@ import (
 	"github.com/synthlike/go-chia/bls"
 	"github.com/synthlike/go-chia/chia"
 	"github.com/synthlike/go-chia/conditions"
+	"github.com/synthlike/go-chia/network"
 	"github.com/synthlike/go-chia/puzzles/cat"
 	"github.com/synthlike/go-chia/puzzles/nft"
 	"github.com/synthlike/go-chia/puzzles/singleton"
@@ -390,5 +391,79 @@ func TestCopies(t *testing.T) {
 	spend.Solution[0] ^= 1
 	if again, _ := s.PuzzleAndSolution(coin.ID()); again.Solution.TreeHash() != wantSolution {
 		t.Fatal("the recorded spend changed")
+	}
+}
+
+// TestHardFork2 spends across a hard fork 2: the sim keeps accepting
+// spends, and prices their bytes by the interned spend list after it.
+func TestHardFork2(t *testing.T) {
+	forks := Forks{HardFork2: 10_000_001, SoftFork8: 0, SoftFork9: 0}
+	s := New(WithForks(forks))
+	alice, bob := newWallet(1), newWallet(2)
+	send := func(coin chia.Coin) chia.SpendBundle {
+		spends, err := alice.Send([]chia.Coin{coin}, []standard.Payment{{PuzzleHash: bob.PuzzleHash(), Amount: 1000}}, 0, alice.PuzzleHash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return alice.bundle(t, s, spends)
+	}
+	c1, c2 := s.Mint(alice.PuzzleHash(), 5000), s.Mint(alice.PuzzleHash(), 6000)
+	before, after := forks.Flags(s.Height())|MempoolMode, forks.Flags(forks.HardFork2)|MempoolMode
+	if before&InternedSpendList != 0 || after&InternedSpendList == 0 {
+		t.Fatalf("flags before %#x, after %#x", before, after)
+	}
+
+	push(t, s, send(c1))
+	s.Farm()
+	if s.Height() < forks.HardFork2 {
+		t.Fatalf("height %d, before the fork", s.Height())
+	}
+	sb := send(c2)
+	push(t, s, sb)
+	s.Farm()
+	if got := s.CoinRecordsByPuzzleHash(bob.PuzzleHash(), rpc.CoinQuery{}); len(got) != 2 {
+		t.Fatalf("bob has %d coins, not 2", len(got))
+	}
+
+	old, err := Validate(sb, MaxTxCost, before|DontValidateSignature, s.Network())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conds, err := Validate(sb, MaxTxCost, after|DontValidateSignature, s.Network())
+	if err != nil {
+		t.Fatal(err)
+	}
+	interned, err := internedCost(sb.CoinSpends)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// two spends of one puzzle share it: it counts once
+	two, err := alice.Send([]chia.Coin{c1, c2}, []standard.Payment{{PuzzleHash: bob.PuzzleHash(), Amount: 1000}}, 0, alice.PuzzleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := internedCost(two)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if puzzle := uint64(len(two[0].PuzzleReveal)) * CostPerByte; both > 2*interned-puzzle {
+		t.Errorf("two spends of one puzzle cost %d; one costs %d", both, interned)
+	}
+	if conds.Cost != interned+conds.ExecutionCost+conds.ConditionCost || conds.Cost == old.Cost {
+		t.Errorf("cost after the fork %d (interned %d, exec %d, cond %d); before %d",
+			conds.Cost, interned, conds.ExecutionCost, conds.ConditionCost, old.Cost)
+	}
+}
+
+func TestNetworkForks(t *testing.T) {
+	if f := New(WithNetwork(network.Testnet11)).forks; *f != Testnet11Forks {
+		t.Errorf("a testnet11 sim has forks %+v", *f)
+	}
+	if f := New().forks; *f != MainnetForks {
+		t.Errorf("a mainnet sim has forks %+v", *f)
+	}
+	mine := Forks{HardFork2: 7}
+	if f := New(WithForks(mine), WithNetwork(network.Testnet11)).forks; *f != mine {
+		t.Errorf("WithForks gave forks %+v", *f)
 	}
 }

@@ -42,7 +42,7 @@ const (
 type Sim struct {
 	mu        sync.Mutex
 	net       network.Network
-	forks     Forks
+	forks     *Forks
 	blockTime uint64
 	height    uint32
 	timestamp uint64
@@ -79,12 +79,13 @@ func (it *item) cost() uint64 { return it.conds.Cost }
 // Option configures a Sim.
 type Option func(*Sim)
 
-// WithNetwork sets the network whose AGG_SIG data signatures cover:
+// WithNetwork sets the network whose AGG_SIG data signatures cover, and
+// whose fork heights the sim follows unless WithForks sets them:
 // network.Mainnet by default.
 func WithNetwork(n network.Network) Option { return func(s *Sim) { s.net = n } }
 
-// WithForks sets the fork heights: MainnetForks by default.
-func WithForks(f Forks) Option { return func(s *Sim) { s.forks = f } }
+// WithForks sets the fork heights: by default, the network's.
+func WithForks(f Forks) Option { return func(s *Sim) { s.forks = &f } }
 
 // WithPeak sets the height and timestamp of the latest block. By default
 // it is block 10,000,000 at 1,800,000,000 seconds.
@@ -100,7 +101,6 @@ func WithBlockTime(seconds uint64) Option { return func(s *Sim) { s.blockTime = 
 func New(opts ...Option) *Sim {
 	s := &Sim{
 		net:       network.Mainnet,
-		forks:     MainnetForks,
 		blockTime: 52,
 		height:    10_000_000,
 		timestamp: 1_800_000_000,
@@ -108,6 +108,10 @@ func New(opts ...Option) *Sim {
 	}
 	for _, o := range opts {
 		o(s)
+	}
+	if s.forks == nil {
+		f := NetworkForks(s.net)
+		s.forks = &f
 	}
 	return s
 }

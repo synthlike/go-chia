@@ -290,10 +290,12 @@ records, err := node.CoinRecordsByHint(ctx, wallet.PuzzleHash(), rpc.CoinQuery{}
 err = node.Call(ctx, "farm_block", map[string]any{"blocks": 1}, nil)
 ```
 
-`sim.Validate` runs the stateless checks. The simulator implements the
-rules before hard fork 2. Its unbounded mempool supports replace-by-fee
-and omits eviction, identical-spend deduplication and singleton
-fast-forwarding.
+`sim.Validate` runs the stateless checks. The simulator follows each
+network's fork heights (`sim.NetworkForks`), hard fork 2 included: past
+it, a bundle's bytes cost what its interned spend list does. It checks
+spend bundles; it doesn't build hard fork 2's block generators. Its
+unbounded mempool supports replace-by-fee and omits eviction,
+identical-spend deduplication and singleton fast-forwarding.
 
 ## How it is tested
 
@@ -323,7 +325,10 @@ against itself:
 - The simulator's validator and time-lock check are compared with
   chia_rs on about 6000 random bundles, valid and broken, under mempool
   and consensus rules: every verdict, error code, cost and condition
-  must match. Its end-to-end tests run the drivers' bundles through it.
+  must match. The same bundles, and chia_rs's 92 test bundles of
+  mainnet spends, are compared under hard fork 2's rules through
+  `tools/hf2-vectors` (Rust, pinned to a chia_rs commit). Its end-to-end
+  tests run the drivers' bundles through it.
 - Real mainnet spends, recorded from coinset.org, check CAT and
   singleton lineage proofs, NFT parsing (with and without a DID owner)
   against chia's `UncurriedNFT`, DID parsing and following against chia's

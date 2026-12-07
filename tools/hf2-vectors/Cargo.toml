@@ -1,0 +1,21 @@
+# Writes sim/testdata/hardfork2.json.gz: chia_rs's verdicts on spend
+# bundles under hard fork 2's rules. Run from the go-chia root, with a
+# chia_rs checkout at the same revision for its test bundles:
+#
+#   cargo run --release --manifest-path tools/hf2-vectors/Cargo.toml -- path/to/chia_rs/test-bundles
+[package]
+name = "hf2-vectors"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+chia-consensus = { git = "https://github.com/Chia-Network/chia_rs", rev = "381c52caf7523e15ca3589fce69f82dc2e1fde90" }
+chia-protocol = { git = "https://github.com/Chia-Network/chia_rs", rev = "381c52caf7523e15ca3589fce69f82dc2e1fde90" }
+chia-traits = { git = "https://github.com/Chia-Network/chia_rs", rev = "381c52caf7523e15ca3589fce69f82dc2e1fde90" }
+flate2 = "1"
+hex = "0.4.3"
+serde_json = "1"
+anyhow = "1"
+
+[workspace]
