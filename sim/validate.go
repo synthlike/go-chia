@@ -130,8 +130,8 @@ const (
 	SimpleGenerator Flags = 0x100_0000
 	// LimitSpends caps the number of spends at MaxSpendsPerBlock.
 	LimitSpends Flags = 0x200_0000
-	// InternedSpendList prices a bundle's bytes by its interned tree (hard
-	// fork 2). The simulator does not implement it.
+	// InternedSpendList prices a bundle's bytes by its interned spend
+	// list, in which equal atoms and pairs count once (hard fork 2).
 	InternedSpendList Flags = 0x800_0000
 )
 
@@ -146,13 +146,26 @@ type Forks struct {
 // MainnetForks are mainnet's fork heights. Hard fork 2 is not scheduled.
 var MainnetForks = Forks{HardFork2: 0xFFFF_FFFA, SoftFork8: 8_655_000, SoftFork9: 8_655_000}
 
+// Testnet11Forks are testnet11's fork heights, from chia-blockchain's
+// initial-config.yaml.
+var Testnet11Forks = Forks{HardFork2: 5_086_000, SoftFork8: 3_755_000, SoftFork9: 3_924_000}
+
+// NetworkForks are the fork heights of a network: MainnetForks for a
+// network it doesn't know.
+func NetworkForks(n network.Network) Forks {
+	if n.GenesisChallenge == network.Testnet11.GenesisChallenge {
+		return Testnet11Forks
+	}
+	return MainnetForks
+}
+
 // Flags are the consensus flags for a block after prevTxHeight, as chia_rs's
 // get_flags_for_height_and_constants.
 func (f Forks) Flags(prevTxHeight uint32) Flags {
 	var r Flags
 	if prevTxHeight >= f.HardFork2 {
-		r |= Flags(clvm.EnableKeccakOpsOutsideGuard|clvm.EnableSecpOps|clvm.NewCostModel|clvm.RelaxedBLS|clvm.EnableSha256Tree) |
-			CostConditions | InternedSpendList
+		r |= Flags(clvm.EnableKeccakOpsOutsideGuard|clvm.EnableSecpOps|clvm.NewCostModel|clvm.RelaxedBLS|
+			clvm.EnableSha256Tree|clvm.SoftforkAccounting) | CostConditions | InternedSpendList
 	} else if prevTxHeight >= f.SoftFork8 {
 		r |= Flags(clvm.DisableOp)
 	}
@@ -271,14 +284,18 @@ type parseState struct {
 // and satisfy the time locks is Sim's job. maxCost limits the whole
 // bundle; the mempool allows MaxBlockCost / 2.
 func Validate(sb chia.SpendBundle, maxCost uint64, flags Flags, net network.Network) (*BundleConditions, error) {
-	if flags&InternedSpendList != 0 {
-		return nil, errors.New("sim: the hard fork 2 rules (InternedSpendList) are not implemented")
-	}
 	v := validator{flags: flags, net: net, costLeft: maxCost}
 	v.ret = &BundleConditions{RemovalAmount: new(big.Int), AdditionAmount: new(big.Int)}
 	v.state = parseState{spentCoins: map[chia.Bytes32]int{}, spentPuzzles: map[chia.Bytes32]bool{}}
 
-	if err := v.charge(baseCost(sb.CoinSpends)); err != nil {
+	base := baseCost(sb.CoinSpends)
+	if flags&InternedSpendList != 0 {
+		var err error
+		if base, err = internedCost(sb.CoinSpends); err != nil {
+			return nil, &Error{Code: GeneratorRuntimeError, Err: err}
+		}
+	}
+	if err := v.charge(base); err != nil {
 		return nil, err
 	}
 	if flags&LimitSpends != 0 && len(sb.CoinSpends) > MaxSpendsPerBlock {

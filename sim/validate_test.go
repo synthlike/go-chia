@@ -109,10 +109,40 @@ func (r result) summary() string {
 func TestValidateAgainstChiaRS(t *testing.T) {
 	var c corpus
 	readTestdata(t, "validate.json.gz", &c)
-	modes := map[string]Flags{"mempool": MainnetForks.Flags(c.Height) | MempoolMode, "consensus": MainnetForks.Flags(c.Height)}
+	compareCorpora(t, c, map[string]Flags{
+		"mempool":   MainnetForks.Flags(c.Height) | MempoolMode,
+		"consensus": MainnetForks.Flags(c.Height),
+	})
+}
+
+// testdata/hardfork2.json.gz holds chia_rs's verdicts under hard fork
+// 2's rules, at testnet11's hard fork 2 height: on validate.json.gz's
+// bundles, and on spends seen on mainnet, without their signatures.
+// tools/hf2-vectors writes it. The flags must match chia_rs's exactly.
+func TestValidateHardFork2AgainstChiaRS(t *testing.T) {
+	var c corpus
+	readTestdata(t, "hardfork2.json.gz", &c)
+	forks := Forks{HardFork2: 5_086_000, SoftFork8: 3_755_000, SoftFork9: 3_924_000}
+	if forks.Flags(c.Height)&InternedSpendList == 0 {
+		t.Fatalf("height %d is before hard fork 2", c.Height)
+	}
+	compareCorpora(t, c, map[string]Flags{
+		"mempool":   forks.Flags(c.Height) | MempoolMode,
+		"consensus": forks.Flags(c.Height),
+		"real":      forks.Flags(c.Height) | MempoolMode | DontValidateSignature,
+	})
+}
+
+// compareCorpora validates each case of c with the flags of its corpus
+// and compares the verdict with chia_rs's.
+func compareCorpora(t *testing.T, c corpus, modes map[string]Flags) {
+	t.Helper()
 	for _, cp := range c.Corpora {
 		t.Run(cp.Name, func(t *testing.T) {
-			flags := modes[cp.Name]
+			flags, ok := modes[cp.Name]
+			if !ok {
+				t.Fatalf("no flags for corpus %q", cp.Name)
+			}
 			if uint32(flags) != cp.Flags {
 				t.Fatalf("flags %#x, chia_rs used %#x", uint32(flags), cp.Flags)
 			}

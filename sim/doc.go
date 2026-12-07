@@ -11,6 +11,7 @@
 // the time locks against coin records. Rejections are *Error values whose
 // Code is the number and name the node reports.
 //
-// The simulator follows mainnet's rules before hard fork 2. It does not
-// implement the hard fork 2 cost of a bundle's bytes (InternedSpendList).
+// Forks.Flags gives the rules at a height, hard fork 2's included. The
+// simulator checks spend bundles, as the mempool does; it does not build
+// hard fork 2's serde_2026 block generators.
 package sim
