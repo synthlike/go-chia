@@ -187,4 +187,19 @@ func TestParseProgram(t *testing.T) {
 	if string(out) != `{"P":"0xff0180"}` {
 		t.Errorf("JSON out = %s", out)
 	}
+	// Non-canonical atoms must be rejected so TreeHash never panics.
+	for _, bad := range [][]byte{{0x81, 0x05}, {0x81, 0x00}, {0xc0, 0x00}, {0xc0, 0x01, 0x80}} {
+		if _, err := ParseProgram(bad); err == nil {
+			t.Errorf("ParseProgram accepted non-canonical %x", bad)
+		}
+	}
+	if !BigInt(nil).IsNil() {
+		t.Error("BigInt(nil) != Nil")
+	}
+	if _, ok := (Program{0x01, 0x02}).AtomBytes(); ok {
+		t.Error("AtomBytes accepted trailing byte")
+	}
+	if _, _, ok := (Program{0xff, 0x01}).Pair(); ok {
+		t.Error("Pair accepted truncated pair")
+	}
 }

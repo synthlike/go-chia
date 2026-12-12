@@ -24,18 +24,6 @@ func CheckTimeLocks(records map[chia.Bytes32]rpc.CoinRecord, b *BundleConditions
 	if b.BeforeSecondsAbsolute != nil && timestamp >= *b.BeforeSecondsAbsolute {
 		return fail(AssertBeforeSecondsAbsoluteFailed)
 	}
-	add32 := func(a, b uint32) uint32 {
-		if nowrap && a > math.MaxUint32-b {
-			return math.MaxUint32
-		}
-		return a + b
-	}
-	add64 := func(a, b uint64) uint64 {
-		if nowrap && a > math.MaxUint64-b {
-			return math.MaxUint64
-		}
-		return a + b
-	}
 	for _, s := range b.Spends {
 		r, ok := records[s.CoinID]
 		if !ok {
@@ -47,18 +35,32 @@ func CheckTimeLocks(records map[chia.Bytes32]rpc.CoinRecord, b *BundleConditions
 		if s.BirthSeconds != nil && *s.BirthSeconds != r.Timestamp {
 			return fail(AssertMyBirthSecondsFailed)
 		}
-		if s.HeightRelative != nil && prevHeight < add32(r.ConfirmedBlockIndex, *s.HeightRelative) {
+		if s.HeightRelative != nil && prevHeight < add32(r.ConfirmedBlockIndex, *s.HeightRelative, nowrap) {
 			return fail(AssertHeightRelativeFailed)
 		}
-		if s.SecondsRelative != nil && timestamp < add64(r.Timestamp, *s.SecondsRelative) {
+		if s.SecondsRelative != nil && timestamp < add64(r.Timestamp, *s.SecondsRelative, nowrap) {
 			return fail(AssertSecondsRelativeFailed)
 		}
-		if s.BeforeHeightRelative != nil && prevHeight >= add32(r.ConfirmedBlockIndex, *s.BeforeHeightRelative) {
+		if s.BeforeHeightRelative != nil && prevHeight >= add32(r.ConfirmedBlockIndex, *s.BeforeHeightRelative, nowrap) {
 			return fail(AssertBeforeHeightRelativeFailed)
 		}
-		if s.BeforeSecondsRelative != nil && timestamp >= add64(r.Timestamp, *s.BeforeSecondsRelative) {
+		if s.BeforeSecondsRelative != nil && timestamp >= add64(r.Timestamp, *s.BeforeSecondsRelative, nowrap) {
 			return fail(AssertBeforeSecondsRelativeFailed)
 		}
 	}
 	return nil
+}
+
+func add32(a, b uint32, nowrap bool) uint32 {
+	if nowrap && a > math.MaxUint32-b {
+		return math.MaxUint32
+	}
+	return a + b
+}
+
+func add64(a, b uint64, nowrap bool) uint64 {
+	if nowrap && a > math.MaxUint64-b {
+		return math.MaxUint64
+	}
+	return a + b
 }

@@ -1,6 +1,7 @@
 package chia
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -117,7 +118,7 @@ func readProgram(b []byte) (Program, []byte, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("chia: bad program in spend bundle: %w", err)
 	}
-	return Program(b[:end:end]), b[end:], nil
+	return Program(bytes.Clone(b[:end])), b[end:], nil
 }
 
 // Aggregate combines spend bundles into one.

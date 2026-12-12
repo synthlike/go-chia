@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"math"
 	"math/big"
+	"math/bits"
 	"slices"
 	"sort"
 	"sync"
@@ -238,7 +239,7 @@ func (s *Sim) addItem(sb chia.SpendBundle, id chia.Bytes32, conds *BundleConditi
 
 	nowrap := s.height >= s.forks.HardFork2
 	tlErr := CheckTimeLocks(records, conds, s.height, s.timestamp, nowrap)
-	it.effectiveTimeLocks(records)
+	it.effectiveTimeLocks(records, nowrap)
 	if it.assertBeforeHeight != nil && *it.assertBeforeHeight <= it.assertHeight {
 		return "", fail(ImpossibleHeightAbsoluteConstraints)
 	}
@@ -272,7 +273,7 @@ func (s *Sim) keep(it *item) {
 
 // effectiveTimeLocks resolves the relative time locks to absolute ones,
 // as mempool_manager's compute_assert_height.
-func (it *item) effectiveTimeLocks(records map[chia.Bytes32]rpc.CoinRecord) {
+func (it *item) effectiveTimeLocks(records map[chia.Bytes32]rpc.CoinRecord, nowrap bool) {
 	c := it.conds
 	it.assertHeight = c.HeightAbsolute
 	it.assertSeconds = c.SecondsAbsolute
@@ -281,18 +282,28 @@ func (it *item) effectiveTimeLocks(records map[chia.Bytes32]rpc.CoinRecord) {
 	for _, sp := range c.Spends {
 		r := records[sp.CoinID]
 		if sp.HeightRelative != nil {
-			it.assertHeight = max(it.assertHeight, r.ConfirmedBlockIndex+*sp.HeightRelative)
+			it.assertHeight = max(it.assertHeight, add32(r.ConfirmedBlockIndex, *sp.HeightRelative, nowrap))
 		}
 		if sp.SecondsRelative != nil {
-			it.assertSeconds = max(it.assertSeconds, r.Timestamp+*sp.SecondsRelative)
+			it.assertSeconds = max(it.assertSeconds, add64(r.Timestamp, *sp.SecondsRelative, nowrap))
 		}
 		if sp.BeforeHeightRelative != nil {
-			it.assertBeforeHeight = minPtr(it.assertBeforeHeight, r.ConfirmedBlockIndex+*sp.BeforeHeightRelative)
+			it.assertBeforeHeight = minPtr(it.assertBeforeHeight, add32(r.ConfirmedBlockIndex, *sp.BeforeHeightRelative, nowrap))
 		}
 		if sp.BeforeSecondsRelative != nil {
-			it.assertBeforeSeconds = minPtr(it.assertBeforeSeconds, r.Timestamp+*sp.BeforeSecondsRelative)
+			it.assertBeforeSeconds = minPtr(it.assertBeforeSeconds, add64(r.Timestamp, *sp.BeforeSecondsRelative, nowrap))
 		}
 	}
+}
+
+// feeRateGreater reports whether feeA/costA > feeB/costB using exact 128-bit arithmetic.
+func feeRateGreater(feeA, costA, feeB, costB uint64) bool {
+	hiA, loA := bits.Mul64(feeA, costB)
+	hiB, loB := bits.Mul64(feeB, costA)
+	if hiA != hiB {
+		return hiA > hiB
+	}
+	return loA > loB
 }
 
 // canReplace is mempool_manager's can_replace: the new item spends every
@@ -313,7 +324,7 @@ func canReplace(conflicts []*item, it *item) bool {
 			return false
 		}
 	}
-	if float64(it.fee)/float64(it.cost()) <= float64(fees)/float64(cost) {
+	if !feeRateGreater(it.fee, it.cost(), fees, cost) {
 		return false
 	}
 	return it.fee >= fees && it.fee-fees >= MinFeeIncrease
@@ -352,10 +363,11 @@ func (s *Sim) FarmAfter(seconds uint64) Block {
 }
 
 func (s *Sim) farm(seconds uint64) Block {
+	oldFlags := s.forks.Flags(s.height) | MempoolMode
 	items := slices.Clone(s.mempool)
 	sort.SliceStable(items, func(i, j int) bool {
 		a, b := items[i], items[j]
-		return float64(a.fee)/float64(a.cost()) > float64(b.fee)/float64(b.cost())
+		return feeRateGreater(a.fee, a.cost(), b.fee, b.cost())
 	})
 	s.height++
 	s.timestamp += seconds
@@ -390,10 +402,19 @@ func (s *Sim) farm(seconds uint64) Block {
 			(it.assertBeforeSeconds != nil && *it.assertBeforeSeconds <= s.timestamp) ||
 			(it.assertBeforeHeight != nil && *it.assertBeforeHeight <= s.height)
 	})
+	newFlags := s.forks.Flags(s.height) | MempoolMode
 	pending := s.pending
 	s.pending = nil
 	for _, it := range pending {
-		s.addItem(it.bundle, it.id, it.conds)
+		conds := it.conds
+		if newFlags != oldFlags {
+			var err error
+			conds, err = Validate(it.bundle, MaxTxCost, newFlags, s.net)
+			if err != nil {
+				continue
+			}
+		}
+		s.addItem(it.bundle, it.id, conds)
 	}
 	return b
 }
@@ -529,7 +550,7 @@ func canonical(b []byte) bool {
 		case x <= 0x80:
 			off++
 		default:
-			prefix, mask, minLen := 0, byte(0), 0
+			prefix, mask, minLen := 0, byte(0), uint64(0)
 			switch {
 			case x&0xc0 == 0x80:
 				prefix, mask, minLen = 0, 0x3f, 1
@@ -544,18 +565,21 @@ func canonical(b []byte) bool {
 			default:
 				prefix, mask, minLen = 5, 0x01, 1<<34
 			}
-			n := int(x & mask)
+			n := uint64(x & mask)
 			for range prefix {
 				off++
 				if off >= len(b) {
 					return false
 				}
-				n = n<<8 | int(b[off])
+				n = n<<8 | uint64(b[off])
 			}
-			if n < minLen {
+			if n < minLen || n > uint64(len(b)-(off+1)) {
 				return false
 			}
-			off += 1 + n
+			if n == 1 && b[off+1] < 0x80 {
+				return false
+			}
+			off += 1 + int(n)
 		}
 		left--
 	}

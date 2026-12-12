@@ -70,7 +70,9 @@ func (b *Bytes) UnmarshalText(text []byte) error {
 }
 
 func decodeHex(s string) ([]byte, error) {
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		s = s[2:]
+	}
 	b, err := hex.DecodeString(s)
 	if err != nil {
 		return nil, fmt.Errorf("chia: bad hex: %w", err)

@@ -110,7 +110,11 @@ func (h handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"success": false, "error": "use POST"})
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(req.Body, 64<<20))
+	const maxBody = 64 << 20
+	body, err := io.ReadAll(io.LimitReader(req.Body, maxBody+1))
+	if err == nil && len(body) > maxBody {
+		err = fmt.Errorf("request body exceeds %d bytes", maxBody)
+	}
 	r := request{}
 	if err == nil && len(strings.TrimSpace(string(body))) > 0 {
 		err = json.Unmarshal(body, &r)
@@ -156,12 +160,16 @@ func blockchainState(s *Sim, _ request) (map[string]any, error) {
 		cost += it.cost()
 		fees += it.fee
 	}
+	var prevHeight uint32
+	if s.height > 0 {
+		prevHeight = s.height - 1
+	}
 	return map[string]any{"blockchain_state": map[string]any{
 		"peak": map[string]any{
 			"height":                        s.height,
 			"header_hash":                   headerHash(s.height),
-			"prev_hash":                     headerHash(s.height - 1),
-			"prev_transaction_block_height": s.height - 1,
+			"prev_hash":                     headerHash(prevHeight),
+			"prev_transaction_block_height": prevHeight,
 			"timestamp":                     s.timestamp,
 			"fees":                          s.lastFees,
 		},
@@ -248,8 +256,18 @@ func puzzleAndSolution(s *Sim, r request) (map[string]any, error) {
 	if err := r.need("height", &height, "UNKNOWN", "'height'"); err != nil {
 		return nil, err
 	}
-	rec, ok := s.CoinRecord(id)
-	spend, spent := s.PuzzleAndSolution(id)
+	s.mu.Lock()
+	var rec rpc.CoinRecord
+	var spend chia.CoinSpend
+	rCoin, ok := s.coins[id]
+	spent := ok && rCoin.spend != nil
+	if ok {
+		rec = rCoin.CoinRecord
+		if spent {
+			spend = cloneSpend(*rCoin.spend)
+		}
+	}
+	s.mu.Unlock()
 	if !ok || !spent || rec.SpentBlockIndex != height {
 		return nil, &apiError{
 			code:       "INVALID_HEIGHT_FOR_COIN",
@@ -341,6 +359,9 @@ func farmBlock(s *Sim, r request) (map[string]any, error) {
 	blocks := 1
 	if _, err := r.get("blocks", &blocks); err != nil {
 		return nil, err
+	}
+	if blocks < 0 || blocks > 10_000 {
+		return nil, simpleError("UNKNOWN", fmt.Sprintf("blocks %d out of range [0, 10000]", blocks))
 	}
 	var addr string
 	if ok, err := r.get("address", &addr); err != nil {

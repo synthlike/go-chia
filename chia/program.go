@@ -37,7 +37,7 @@ func ParseProgram(b []byte) (Program, error) {
 	a := clvm.NewAllocator()
 	n, err2 := clvm.NodeFromBytesBackrefs(a, b)
 	if err2 != nil {
-		return nil, fmt.Errorf("chia: bad program: %w", err)
+		return nil, fmt.Errorf("chia: bad program: %w", err2)
 	}
 	out, err := clvm.NodeToBytes(a, n)
 	if err != nil {
@@ -120,8 +120,13 @@ func Int(n int64) Program { return Atom(clvm.NumberToBytes(big.NewInt(n))) }
 // Uint is the integer n as an atom.
 func Uint(n uint64) Program { return Atom(clvm.NumberToBytes(new(big.Int).SetUint64(n))) }
 
-// BigInt is the integer n as an atom.
-func BigInt(n *big.Int) Program { return Atom(clvm.NumberToBytes(n)) }
+// BigInt is the integer n as an atom. A nil n encodes as Nil (0).
+func BigInt(n *big.Int) Program {
+	if n == nil {
+		return Nil
+	}
+	return Atom(clvm.NumberToBytes(n))
+}
 
 // Cons is the pair (first . rest).
 func Cons(first, rest Program) Program {
@@ -165,10 +170,10 @@ func (p Program) AtomBytes() ([]byte, bool) {
 		return nil, false
 	}
 	start, size, err := atomHeader(p, 0)
-	if err != nil {
+	if err != nil || start+size != len(p) {
 		return nil, false
 	}
-	return p[start : start+size], true
+	return p[start : start+size : start+size], true
 }
 
 // Pair returns the two halves of a pair.
@@ -177,10 +182,10 @@ func (p Program) Pair() (first, rest Program, ok bool) {
 		return nil, nil, false
 	}
 	end, err := skip(p, 1)
-	if err != nil {
+	if err != nil || end >= len(p) {
 		return nil, nil, false
 	}
-	return p[1:end], p[end:], true
+	return p[1:end:end], p[end:], true
 }
 
 // First is the first half of a pair, or nil if p is an atom.
@@ -407,8 +412,15 @@ func atomHeader(b []byte, i int) (start, size int, err error) {
 	for k := 1; k < n; k++ {
 		v = v<<8 | uint64(b[i+k])
 	}
+	minLen := uint64(1)
+	if n > 1 {
+		minLen = uint64(1) << (6 + 7*(n-2))
+	}
 	start = i + n
-	if v > uint64(len(b)-start) {
+	if v < minLen || v > uint64(len(b)-start) {
+		return 0, 0, errBadProgram
+	}
+	if v == 1 && b[start] < 0x80 {
 		return 0, 0, errBadProgram
 	}
 	return start, int(v), nil
