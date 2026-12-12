@@ -34,6 +34,7 @@ func Decode(addr string) (prefix string, ph chia.Bytes32, err error) {
 // EncodeBytes is the bech32m encoding of data with prefix. Unlike BIP-350
 // it has no length limit, as chia's encoding of offers (offer1...).
 func EncodeBytes(prefix string, data []byte) string {
+	prefix = strings.ToLower(prefix)
 	values := convertBits(data, 8, 5, true)
 	values = append(values, checksum(prefix, values)...)
 	var b strings.Builder
@@ -50,27 +51,36 @@ func EncodeBytes(prefix string, data []byte) string {
 // and data. Surrounding white space is ignored, as chia's decoder does.
 func DecodeBytes(s string) (prefix string, data []byte, err error) {
 	s = strings.TrimSpace(s)
-	if strings.ToLower(s) != s && strings.ToUpper(s) != s {
+	var hasLower, hasUpper bool
+	for i := range len(s) {
+		c := s[i]
+		if c < 33 || c > 126 {
+			return "", nil, fmt.Errorf("address: bad character %q", c)
+		}
+		if c >= 'a' && c <= 'z' {
+			hasLower = true
+		} else if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if hasLower && hasUpper {
 		return "", nil, errors.New("address: mixed case")
 	}
-	s = strings.ToLower(s)
+	if hasUpper {
+		s = strings.ToLower(s)
+	}
 	sep := strings.LastIndexByte(s, '1')
 	if sep < 1 || sep+7 > len(s) {
 		return "", nil, errors.New("address: no separator or checksum")
 	}
 	prefix = s[:sep]
-	for i := range len(prefix) {
-		if prefix[i] < 33 || prefix[i] > 126 {
-			return "", nil, fmt.Errorf("address: bad prefix character %q", prefix[i])
-		}
-	}
 	values := make([]byte, 0, len(s)-sep-1)
-	for _, c := range s[sep+1:] {
-		i := strings.IndexRune(charset, c)
-		if i < 0 {
-			return "", nil, fmt.Errorf("address: bad character %q", c)
+	for i := sep + 1; i < len(s); i++ {
+		idx := strings.IndexByte(charset, s[i])
+		if idx < 0 {
+			return "", nil, fmt.Errorf("address: bad character %q", s[i])
 		}
-		values = append(values, byte(i))
+		values = append(values, byte(idx))
 	}
 	if polymod(append(hrpExpand(prefix), values...)) != bech32mConst {
 		return "", nil, errors.New("address: bad checksum")

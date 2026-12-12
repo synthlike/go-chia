@@ -94,11 +94,18 @@ func expand(mnemonic string) ([]string, error) {
 	}
 	full := make([]string, len(ws))
 	for i, w := range ws {
-		f, ok := byPrefix[prefix(w)]
-		if !ok {
+		if len(w) == 4 {
+			f, ok := byPrefix[w]
+			if !ok {
+				return nil, fmt.Errorf("keys: %q is not in the word list", w)
+			}
+			full[i] = f
+			continue
+		}
+		if _, ok := byWord[w]; !ok {
 			return nil, fmt.Errorf("keys: %q is not in the word list", w)
 		}
-		full[i] = f
+		full[i] = w
 	}
 	return full, nil
 }

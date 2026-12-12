@@ -87,4 +87,17 @@ func TestBytes(t *testing.T) {
 			t.Errorf("Decode accepted %d bytes", len(data))
 		}
 	}
+	// Uppercase prefix in EncodeBytes must produce valid lowercase bech32m.
+	enc := EncodeBytes("XCH", make([]byte, 32))
+	if prefix, _, err := Decode(enc); err != nil || prefix != "xch" {
+		t.Errorf("EncodeBytes(\"XCH\", ...) = %q, decode: %q %v", enc, prefix, err)
+	}
+	// Non-ASCII characters (e.g. Kelvin sign U+212A) must be rejected.
+	upper := strings.ToUpper(enc)
+	if strings.Contains(upper, "K") {
+		kelvin := strings.Replace(upper, "K", "\u212A", 1)
+		if _, _, err := DecodeBytes(kelvin); err == nil {
+			t.Errorf("DecodeBytes accepted Kelvin sign in %q", kelvin)
+		}
+	}
 }

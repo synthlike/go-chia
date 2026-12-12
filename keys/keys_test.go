@@ -134,4 +134,17 @@ func TestGenerate(t *testing.T) {
 	if _, err := NewMnemonic(make([]byte, 15)); err == nil {
 		t.Error("made a mnemonic of 15 bytes")
 	}
+	// 4-letter prefixes are accepted, but misspelled longer words sharing a prefix must be rejected.
+	ws := strings.Fields(m)
+	short := make([]string, len(ws))
+	for i, w := range ws {
+		short[i] = prefix(w)
+	}
+	if _, err := Entropy(strings.Join(short, " ")); err != nil {
+		t.Errorf("4-letter prefix mnemonic rejected: %v", err)
+	}
+	ws[0] = prefix(ws[0]) + "zzzz"
+	if _, err := Entropy(strings.Join(ws, " ")); err == nil {
+		t.Error("misspelled word sharing 4-letter prefix accepted")
+	}
 }

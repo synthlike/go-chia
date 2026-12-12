@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/synthlike/go-chia/chia"
 )
@@ -33,15 +35,25 @@ type Client struct {
 type Option func(*Client)
 
 // WithHTTPClient makes the client use h, for timeouts, proxies or TLS
-// client certificates (which a node's own RPC port needs).
-func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h } }
+// client certificates (which a node's own RPC port needs). A nil h is ignored.
+func WithHTTPClient(h *http.Client) Option {
+	return func(c *Client) {
+		if h != nil {
+			c.http = h
+		}
+	}
+}
 
 // WithHeader adds a header to every request, such as an API key.
 func WithHeader(key, value string) Option { return func(c *Client) { c.header.Add(key, value) } }
 
 // New is a client for the endpoint at baseURL, such as MainnetURL.
 func New(baseURL string, opts ...Option) *Client {
-	c := &Client{base: strings.TrimRight(baseURL, "/"), http: http.DefaultClient, header: http.Header{}}
+	c := &Client{
+		base:   strings.TrimRight(baseURL, "/"),
+		http:   &http.Client{Timeout: 30 * time.Second},
+		header: http.Header{},
+	}
 	for _, o := range opts {
 		o(c)
 	}
@@ -79,22 +91,27 @@ func (c *Client) Call(ctx context.Context, route string, request, response any) 
 	if err != nil {
 		return err
 	}
+	route = strings.TrimLeft(route, "/")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/"+route, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range c.header {
-		req.Header[k] = v
+		req.Header[k] = slices.Clone(v)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("rpc %s: %w", route, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	const maxResponse = 64 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return fmt.Errorf("rpc %s: %w", route, err)
+	}
+	if len(data) > maxResponse {
+		return fmt.Errorf("rpc %s: response exceeds %d bytes", route, maxResponse)
 	}
 	var status struct {
 		Success bool   `json:"success"`
@@ -213,10 +230,17 @@ func (c *Client) CoinRecordsByPuzzleHash(ctx context.Context, ph chia.Bytes32, q
 	return c.coinRecords(ctx, "get_coin_records_by_puzzle_hash", q.fields(map[string]any{"puzzle_hash": ph}))
 }
 
+func nonNilBytes32(s []chia.Bytes32) []chia.Bytes32 {
+	if s == nil {
+		return []chia.Bytes32{}
+	}
+	return s
+}
+
 // CoinRecordsByPuzzleHashes returns the coins locked by any of the puzzle
 // hashes.
 func (c *Client) CoinRecordsByPuzzleHashes(ctx context.Context, phs []chia.Bytes32, q CoinQuery) ([]CoinRecord, error) {
-	return c.coinRecords(ctx, "get_coin_records_by_puzzle_hashes", q.fields(map[string]any{"puzzle_hashes": phs}))
+	return c.coinRecords(ctx, "get_coin_records_by_puzzle_hashes", q.fields(map[string]any{"puzzle_hashes": nonNilBytes32(phs)}))
 }
 
 // CoinRecordsByHint returns the coins created with hint as their first
@@ -229,12 +253,12 @@ func (c *Client) CoinRecordsByHint(ctx context.Context, hint chia.Bytes32, q Coi
 // CoinRecordsByParentIDs returns the coins created by the spends of these
 // coins.
 func (c *Client) CoinRecordsByParentIDs(ctx context.Context, ids []chia.Bytes32, q CoinQuery) ([]CoinRecord, error) {
-	return c.coinRecords(ctx, "get_coin_records_by_parent_ids", q.fields(map[string]any{"parent_ids": ids}))
+	return c.coinRecords(ctx, "get_coin_records_by_parent_ids", q.fields(map[string]any{"parent_ids": nonNilBytes32(ids)}))
 }
 
 // CoinRecordsByNames returns the records of the coins with these IDs.
 func (c *Client) CoinRecordsByNames(ctx context.Context, ids []chia.Bytes32, q CoinQuery) ([]CoinRecord, error) {
-	return c.coinRecords(ctx, "get_coin_records_by_names", q.fields(map[string]any{"names": ids}))
+	return c.coinRecords(ctx, "get_coin_records_by_names", q.fields(map[string]any{"names": nonNilBytes32(ids)}))
 }
 
 // PuzzleAndSolution returns the spend of a coin spent at height (its
@@ -254,7 +278,7 @@ func (c *Client) ParentSpend(ctx context.Context, coin chia.Coin) (chia.CoinSpen
 	if err != nil {
 		return chia.CoinSpend{}, err
 	}
-	if parent.SpentBlockIndex == 0 {
+	if !parent.Spent || parent.SpentBlockIndex == 0 {
 		return chia.CoinSpend{}, fmt.Errorf("rpc: parent %s of coin %s is not spent", coin.ParentCoinInfo, coin.ID())
 	}
 	return c.PuzzleAndSolution(ctx, coin.ParentCoinInfo, parent.SpentBlockIndex)
