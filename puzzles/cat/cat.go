@@ -38,6 +38,10 @@ func Parse(puzzle chia.Program) (assetID chia.Bytes32, inner chia.Program, ok bo
 	if !ok || len(args) != 3 || !mod.Equal(puzzles.CAT) {
 		return assetID, nil, false
 	}
+	modHash, ok := args[0].AsBytes32()
+	if !ok || modHash != puzzles.CATHash {
+		return assetID, nil, false
+	}
 	assetID, ok = args[1].AsBytes32()
 	if !ok {
 		return assetID, nil, false

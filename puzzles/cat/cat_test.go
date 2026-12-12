@@ -11,6 +11,7 @@ import (
 	"github.com/synthlike/go-chia/chia"
 	"github.com/synthlike/go-chia/conditions"
 	"github.com/synthlike/go-chia/network"
+	"github.com/synthlike/go-chia/puzzles"
 	"github.com/synthlike/go-chia/puzzles/standard"
 	"github.com/synthlike/go-chia/sign"
 )
@@ -218,5 +219,12 @@ func TestMainnet(t *testing.T) {
 		if got.AssetID != asset || got.InnerPuzzleHash != inner.TreeHash() {
 			t.Errorf("case %d: asset or inner puzzle hash differs", i)
 		}
+	}
+}
+
+func TestParseRejectsWrongModHash(t *testing.T) {
+	bogus := puzzles.CAT.Curry(chia.Atom(make([]byte, 32)), chia.Atom(make([]byte, 32)), chia.Int(1))
+	if _, _, ok := Parse(bogus); ok {
+		t.Error("Parse accepted CAT puzzle with wrong MOD_HASH")
 	}
 }

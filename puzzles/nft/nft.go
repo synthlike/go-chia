@@ -205,6 +205,9 @@ func Mint(minter standard.Layer, parent chia.Coin, metadata chia.Program, royalt
 	if royalty != nil && royalty.BasisPoints > MaxRoyaltyBasisPoints {
 		return Minted{}, fmt.Errorf("nft: royalty of %d basis points is over 100%%", royalty.BasisPoints)
 	}
+	if metadata == nil {
+		metadata = chia.Nil
+	}
 	launcherID := chia.Coin{ParentCoinInfo: parent.ID(), PuzzleHash: puzzles.SingletonLauncherHash, Amount: 1}.ID()
 	eve := NFT{LauncherID: launcherID, Metadata: metadata, MetadataUpdaterHash: puzzles.NFTMetadataUpdaterHash, P2PuzzleHash: minter.PuzzleHash()}
 	if royalty != nil {
@@ -297,12 +300,18 @@ func Parse(puzzle chia.Program) (NFT, chia.Program, bool) {
 	if !ok || len(args) != 4 || mod.TreeHash() != puzzles.NFTStateLayerHash {
 		return NFT{}, nil, false
 	}
+	if modHash, ok := args[0].AsBytes32(); !ok || modHash != puzzles.NFTStateLayerHash {
+		return NFT{}, nil, false
+	}
 	n := NFT{LauncherID: launcherID, Metadata: args[1]}
 	if n.MetadataUpdaterHash, ok = args[2].AsBytes32(); !ok {
 		return NFT{}, nil, false
 	}
 	p2 := args[3]
 	if mod, args, ok := p2.Uncurry(); ok && len(args) == 4 && mod.TreeHash() == puzzles.NFTOwnershipLayerHash {
+		if ownModHash, ok := args[0].AsBytes32(); !ok || ownModHash != puzzles.NFTOwnershipLayerHash {
+			return NFT{}, nil, false
+		}
 		o := &Ownership{}
 		if !args[1].IsNil() {
 			owner, ok := args[1].AsBytes32()
@@ -383,10 +392,10 @@ func Next(spend chia.CoinSpend) (NFT, error) {
 			next.Coin = chia.Coin{ParentCoinInfo: spend.Coin.ID(), Amount: amount}
 			found = true
 		case UpdateMetadataOp:
-			if len(parts) < 3 || parts[1].TreeHash() != n.MetadataUpdaterHash {
+			if len(parts) < 3 || parts[1].TreeHash() != next.MetadataUpdaterHash {
 				continue // the state layer would fail
 			}
-			r, _, err := parts[1].Run(chia.List(next.Metadata, chia.Atom(n.MetadataUpdaterHash[:]), parts[2]), 11_000_000_000)
+			r, _, err := parts[1].Run(chia.List(next.Metadata, chia.Atom(next.MetadataUpdaterHash[:]), parts[2]), 11_000_000_000)
 			if err != nil {
 				return NFT{}, fmt.Errorf("nft: running the metadata updater: %w", err)
 			}

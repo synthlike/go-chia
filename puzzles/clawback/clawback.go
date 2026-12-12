@@ -212,6 +212,9 @@ func FromMemos(memos chia.Program, puzzleHash chia.Bytes32, amount uint64) (Claw
 // FromParentSpend is the clawback that locks coin, an XCH coin or a CAT
 // whose inner puzzle is the clawback, from the spend that created it.
 func FromParentSpend(parent chia.CoinSpend, coin chia.Coin) (Clawback, error) {
+	if coin.ParentCoinInfo != parent.Coin.ID() {
+		return Clawback{}, fmt.Errorf("clawback: coin %s is not a child of coin %s", coin.ID(), parent.Coin.ID())
+	}
 	puzzle, solution, ph := parent.PuzzleReveal, parent.Solution, coin.PuzzleHash
 	if _, inner, ok := cat.Parse(parent.PuzzleReveal); ok {
 		child, err := cat.FromParentSpend(parent, coin)

@@ -69,7 +69,7 @@ func (a Asset) IsNFT() bool { return a.NFT != nil }
 // royalty is the NFT's royalty, or nil for a fungible asset or an NFT
 // without the ownership layer.
 func (a Asset) royalty() *nft.Royalty {
-	if a.NFT == nil || a.NFT.Ownership == nil {
+	if a.NFT == nil || a.NFT.Ownership == nil || a.NFT.Ownership.Royalty.BasisPoints == 0 {
 		return nil
 	}
 	return &a.NFT.Ownership.Royalty
@@ -192,11 +192,15 @@ func settlementSolution(payments []Payment) chia.Program {
 // settlement coin of the asset makes when it makes the payments, which
 // share a nonce.
 func Announcement(a Asset, payments []Payment) conditions.Condition {
+	var nonce chia.Bytes32
+	if len(payments) > 0 {
+		nonce = payments[0].Nonce
+	}
 	args := make([]chia.Program, len(payments))
 	for i, p := range payments {
 		args[i] = p.args()
 	}
-	msg := chia.Cons(chia.Atom(payments[0].Nonce[:]), chia.List(args...)).TreeHash()
+	msg := chia.Cons(chia.Atom(nonce[:]), chia.List(args...)).TreeHash()
 	return conditions.AssertPuzzleAnnouncement(conditions.PuzzleAnnouncementID(a.SettlementPuzzleHash(), msg[:]))
 }
 
@@ -249,6 +253,9 @@ func FromSpendBundle(sb chia.SpendBundle) (Offer, error) {
 	o := Offer{Bundle: chia.SpendBundle{AggregatedSignature: sb.AggregatedSignature}}
 	seen := map[chia.Bytes32]bool{}
 	for _, cs := range sb.CoinSpends {
+		if cs.PuzzleReveal.TreeHash() != cs.Coin.PuzzleHash {
+			return Offer{}, fmt.Errorf("offer: coin %s: puzzle reveal does not match puzzle hash", cs.Coin.ID())
+		}
 		if cs.Coin.ParentCoinInfo != (chia.Bytes32{}) {
 			o.Bundle.CoinSpends = append(o.Bundle.CoinSpends, cs)
 			continue
@@ -333,7 +340,7 @@ func (o Offer) OfferedCoins() ([]OfferedCoin, error) {
 			if err != nil {
 				return nil, err
 			}
-			if n.P2PuzzleHash == puzzles.SettlementPaymentsHash && !spent[n.Coin.ID()] {
+			if n.P2PuzzleHash == puzzles.SettlementPaymentsHash && (n.Ownership == nil || n.Ownership.Owner == nil) && !spent[n.Coin.ID()] {
 				r = append(r, OfferedCoin{Asset: NFT(n), Coin: n.Coin, Parent: cs})
 			}
 			continue

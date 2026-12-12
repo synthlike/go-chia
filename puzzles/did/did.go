@@ -153,6 +153,9 @@ func Create(owner standard.Layer, parent chia.Coin, metadata chia.Program, recov
 	if numRequired > uint64(len(recoveryIDs)) {
 		return Created{}, fmt.Errorf("did: %d verifications required of %d recovery DIDs", numRequired, len(recoveryIDs))
 	}
+	if metadata == nil {
+		metadata = chia.Nil
+	}
 	launcherID := chia.Coin{ParentCoinInfo: parent.ID(), PuzzleHash: puzzles.SingletonLauncherHash, Amount: 1}.ID()
 	eve := DID{LauncherID: launcherID, RecoveryListHash: RecoveryListHash(recoveryIDs), NumVerificationsRequired: numRequired,
 		Metadata: metadata, P2PuzzleHash: owner.PuzzleHash()}
@@ -217,6 +220,9 @@ func Transfer(owner standard.Layer, d DID, to chia.Bytes32, extra ...conditions.
 // new metadata to wallets that follow the DID. It returns both spends and
 // the DID after them.
 func UpdateMetadata(owner standard.Layer, d DID, metadata chia.Program, extra ...conditions.Condition) ([]chia.CoinSpend, DID, error) {
+	if metadata == nil {
+		metadata = chia.Nil
+	}
 	next := d
 	next.Metadata = metadata
 	first, next, err := recreate(owner, d, next, extra)

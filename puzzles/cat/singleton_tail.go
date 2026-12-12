@@ -3,6 +3,7 @@ package cat
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/synthlike/go-chia/chia"
 	"github.com/synthlike/go-chia/conditions"
@@ -102,11 +103,22 @@ func ChangeSupplyWithSingleton(layer standard.Layer, c Cat, tail SingletonTail, 
 	if delta == 0 {
 		return nil, conditions.Condition{}, errors.New("cat: no change in supply")
 	}
-	if delta < 0 && uint64(-delta) > c.Coin.Amount {
-		return nil, conditions.Condition{}, fmt.Errorf("cat: melting %d mojos of a %d mojo coin", -delta, c.Coin.Amount)
+	if delta < 0 {
+		melt := uint64(-(delta + 1)) + 1
+		if melt > c.Coin.Amount {
+			return nil, conditions.Condition{}, fmt.Errorf("cat: melting %d mojos of a %d mojo coin", melt, c.Coin.Amount)
+		}
+	} else if uint64(delta) > math.MaxUint64-c.Coin.Amount {
+		return nil, conditions.Condition{}, fmt.Errorf("cat: issuing %d mojos onto a %d mojo coin overflows uint64", delta, c.Coin.Amount)
 	}
 	conds := []conditions.Condition{tail.Run(singletonInnerPuzzleHash)}
-	if amount := c.Coin.Amount + uint64(delta); amount > 0 {
+	var amount uint64
+	if delta < 0 {
+		amount = c.Coin.Amount - (uint64(-(delta+1)) + 1)
+	} else {
+		amount = c.Coin.Amount + uint64(delta)
+	}
+	if amount > 0 {
 		ph := layer.PuzzleHash()
 		conds = append([]conditions.Condition{conditions.CreateCoin(ph, amount, ph[:])}, conds...)
 	}

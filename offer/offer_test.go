@@ -238,3 +238,21 @@ func TestCompression(t *testing.T) {
 		t.Error("decompressed past the limit")
 	}
 }
+
+func TestOfferValidation(t *testing.T) {
+	// Announcement must not panic on empty payments slice.
+	_ = Announcement(XCH, nil)
+
+	// FromSpendBundle must reject mismatched PuzzleReveal.TreeHash() != Coin.PuzzleHash.
+	puz := chia.Int(1)
+	bad := chia.SpendBundle{
+		CoinSpends: []chia.CoinSpend{{
+			Coin:         chia.Coin{ParentCoinInfo: chia.Bytes32{1}, PuzzleHash: chia.Bytes32{2}, Amount: 1},
+			PuzzleReveal: puz,
+			Solution:     chia.Nil,
+		}},
+	}
+	if _, err := FromSpendBundle(bad); err == nil {
+		t.Error("FromSpendBundle accepted mismatched puzzle reveal")
+	}
+}

@@ -47,6 +47,9 @@ func Send(layer standard.Layer, cats []Cat, payments []standard.Payment, change 
 		return nil, fmt.Errorf("cat: coins hold %s, payments need %s", &in, &out)
 	}
 	if left.Sign() > 0 {
+		if !left.IsUint64() {
+			return nil, fmt.Errorf("cat: change of %s exceeds uint64", left)
+		}
 		conds = append(conds, conditions.CreateCoin(change, left.Uint64(), change[:]))
 	}
 	conds = append(conds, extra...)
