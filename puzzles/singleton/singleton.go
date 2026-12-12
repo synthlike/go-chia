@@ -177,6 +177,7 @@ func Next(spend chia.CoinSpend, innerPuzzleHash chia.Bytes32) (Singleton, error)
 	if err != nil {
 		return Singleton{}, err
 	}
+	var next *Singleton
 	for _, c := range conds {
 		if c.Opcode != conditions.CreateCoinOp || len(c.Args) < 2 {
 			continue
@@ -188,8 +189,11 @@ func Next(spend chia.CoinSpend, innerPuzzleHash chia.Bytes32) (Singleton, error)
 		if !ok || cc.Amount%2 == 0 {
 			continue
 		}
+		if next != nil {
+			return Singleton{}, errors.New("singleton: the spend creates more than one odd coin")
+		}
 		innerPH := inner.TreeHash()
-		return Singleton{
+		s := Singleton{
 			Coin:            chia.Coin{ParentCoinInfo: spend.Coin.ID(), PuzzleHash: PuzzleHash(launcherID, cc.PuzzleHash), Amount: cc.Amount},
 			LauncherID:      launcherID,
 			InnerPuzzleHash: cc.PuzzleHash,
@@ -198,19 +202,26 @@ func Next(spend chia.CoinSpend, innerPuzzleHash chia.Bytes32) (Singleton, error)
 				ParentInnerPuzzleHash: &innerPH,
 				ParentAmount:          spend.Coin.Amount,
 			},
-		}, nil
+		}
+		next = &s
 	}
-	return Singleton{}, errors.New("singleton: the spend creates no odd coin")
+	if next == nil {
+		return Singleton{}, errors.New("singleton: the spend creates no odd coin")
+	}
+	return *next, nil
 }
 
 func fromLauncher(spend chia.CoinSpend, innerPuzzleHash chia.Bytes32) (Singleton, error) {
+	if !spend.PuzzleReveal.Equal(puzzles.SingletonLauncher) {
+		return Singleton{}, errors.New("singleton: not a launcher spend")
+	}
 	items, ok := spend.Solution.ListItems()
 	if !ok || len(items) < 2 {
 		return Singleton{}, errors.New("singleton: the launcher's solution is malformed")
 	}
 	full, ok1 := items[0].AsBytes32()
 	amount, ok2 := items[1].AsUint64()
-	if !ok1 || !ok2 {
+	if !ok1 || !ok2 || amount%2 == 0 || amount != spend.Coin.Amount {
 		return Singleton{}, errors.New("singleton: the launcher's solution is malformed")
 	}
 	launcherID := spend.Coin.ID()

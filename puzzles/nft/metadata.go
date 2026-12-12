@@ -56,11 +56,15 @@ func ParseMetadata(p chia.Program) (Metadata, bool) {
 	}
 	var m Metadata
 	list := func(v chia.Program) []string {
-		xs, _ := v.ListItems()
+		xs, ok := v.ListItems()
+		if !ok {
+			return nil
+		}
 		out := []string{}
 		for _, x := range xs {
-			b, _ := x.AtomBytes()
-			out = append(out, string(b))
+			if b, ok := x.AtomBytes(); ok {
+				out = append(out, string(b))
+			}
 		}
 		return out
 	}

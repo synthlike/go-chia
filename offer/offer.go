@@ -441,8 +441,11 @@ func (o Offer) Fee() (uint64, error) {
 		out.Add(&out, new(big.Int).SetUint64(c.Amount))
 	}
 	fee := in.Sub(&in, &out)
-	if fee.Sign() < 0 || !fee.IsUint64() {
+	if fee.Sign() < 0 {
 		return 0, errors.New("offer: the spends create more than they spend")
+	}
+	if !fee.IsUint64() {
+		return 0, fmt.Errorf("%w: fee of %s", ErrOutOfRange, fee)
 	}
 	return fee.Uint64(), nil
 }
@@ -483,6 +486,7 @@ func Aggregate(offers ...Offer) (Offer, error) {
 	bundles := make([]chia.SpendBundle, len(offers))
 	inputs := map[chia.Bytes32]bool{}
 	index := map[chia.Bytes32]int{}
+	seenPayments := map[chia.Bytes32]map[chia.Bytes32]bool{}
 	for i, o := range offers {
 		for _, cs := range o.Bundle.CoinSpends {
 			id := cs.Coin.ID()
@@ -497,8 +501,17 @@ func Aggregate(offers ...Offer) (Offer, error) {
 				index[req.Asset.ID] = len(r.Requested)
 				r.Requested = append(r.Requested, Requested{Asset: req.Asset})
 				j = index[req.Asset.ID]
+				seenPayments[req.Asset.ID] = map[chia.Bytes32]bool{}
 			} else if r.Requested[j].Asset.SettlementPuzzleHash() != req.Asset.SettlementPuzzleHash() {
 				return Offer{}, fmt.Errorf("offer: the offers disagree on what %s is", req.Asset)
+			}
+			names := seenPayments[req.Asset.ID]
+			for _, p := range req.Payments {
+				name := chia.Cons(chia.Atom(p.Nonce[:]), p.args()).TreeHash()
+				if names[name] {
+					return Offer{}, fmt.Errorf("offer: a duplicate payment for %s", req.Asset)
+				}
+				names[name] = true
 			}
 			r.Requested[j].Payments = append(r.Requested[j].Payments, req.Payments...)
 		}

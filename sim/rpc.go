@@ -244,7 +244,7 @@ func allCoins(s *Sim, r request) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return records(s.query(rpc.CoinQuery{IncludeSpent: q.IncludeSpent}, func(*record) bool { return true })), nil
+	return records(s.query(q, func(*record) bool { return true })), nil
 }
 
 func puzzleAndSolution(s *Sim, r request) (map[string]any, error) {

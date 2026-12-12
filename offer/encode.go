@@ -111,8 +111,13 @@ func Decode(s string) (Offer, error) {
 	if err != nil {
 		return Offer{}, fmt.Errorf("offer: %w", err)
 	}
-	if b, err := Decompress(data); err == nil {
+	b, derr := Decompress(data)
+	if derr == nil {
 		return FromBytes(b)
 	}
-	return FromBytes(data)
+	o, err := FromBytes(data)
+	if err != nil && len(data) >= 2 && data[0] == 0 && data[1] >= 1 {
+		return Offer{}, derr
+	}
+	return o, err
 }

@@ -185,9 +185,12 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 				fee.Sub(fee, new(big.Int).SetUint64(cc.Amount))
 			case conditions.CreateCoinAnnouncementOp, conditions.CreatePuzzleAnnouncementOp:
 				if len(c.Args) == 0 {
-					continue
+					return Explanation{}, fmt.Errorf("wallet: coin %s: malformed %s", id, c.Opcode)
 				}
-				msg, _ := c.Args[0].AtomBytes()
+				msg, ok := c.Args[0].AtomBytes()
+				if !ok {
+					return Explanation{}, fmt.Errorf("wallet: coin %s: malformed %s", id, c.Opcode)
+				}
 				if c.Opcode == conditions.CreateCoinAnnouncementOp {
 					announced[conditions.CoinAnnouncementID(id, msg)] = true
 				} else {
@@ -195,6 +198,12 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 				}
 			case conditions.AssertCoinAnnouncementOp, conditions.AssertPuzzleAnnouncementOp,
 				conditions.AssertConcurrentSpendOp, conditions.AssertConcurrentPuzzleOp:
+				if len(c.Args) == 0 {
+					return Explanation{}, fmt.Errorf("wallet: coin %s: malformed %s", id, c.Opcode)
+				}
+				if _, ok := c.Args[0].AsBytes32(); !ok {
+					return Explanation{}, fmt.Errorf("wallet: coin %s: malformed %s", id, c.Opcode)
+				}
 				asserted = append(asserted, c)
 			case conditions.AssertEphemeralOp:
 				ephemeralAsserted = append(ephemeralAsserted, cs.Coin)
@@ -214,10 +223,7 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 	}
 
 	for _, c := range asserted {
-		var arg chia.Bytes32
-		if len(c.Args) > 0 {
-			arg, _ = c.Args[0].AsBytes32()
-		}
+		arg, _ := c.Args[0].AsBytes32()
 		var ok bool
 		switch c.Opcode {
 		case conditions.AssertCoinAnnouncementOp, conditions.AssertPuzzleAnnouncementOp:

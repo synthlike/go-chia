@@ -624,13 +624,11 @@ func (v *validator) spend(coin chia.Coin, conds clvm.NodePtr, execCost uint64) e
 			case conditions.AggSigParentPuzzleOp:
 				suffix = append(coin.ParentCoinInfo[:], coin.PuzzleHash[:]...)
 			}
-			if v.flags&DontValidateSignature == 0 {
-				msg := append(append(append([]byte{}, cond.msg...), suffix...), v.net.AggSigAdditionalData(op)...)
-				if op == conditions.AggSigUnsafeOp {
-					msg = append([]byte{}, cond.msg...)
-				}
-				v.state.pairs = append(v.state.pairs, SigPair{pk, msg})
+			msg := append(append(append([]byte{}, cond.msg...), suffix...), v.net.AggSigAdditionalData(op)...)
+			if op == conditions.AggSigUnsafeOp {
+				msg = append([]byte{}, cond.msg...)
 			}
+			v.state.pairs = append(v.state.pairs, SigPair{pk, msg})
 		case kSoftfork:
 			if err := v.chargeCondition(&s, cond.u); err != nil {
 				return err

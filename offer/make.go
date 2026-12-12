@@ -207,6 +207,7 @@ func build(w Wallet, entries []entry, fee uint64) (Unsigned, error) {
 				if n.LauncherID == e.asset.ID {
 					nfts[e.asset.ID] = n
 					offered = append(offered, n.Coin)
+					break
 				}
 			}
 			if _, ok := nfts[e.asset.ID]; !ok {

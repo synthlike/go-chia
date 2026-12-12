@@ -181,17 +181,21 @@ func SpendAll(spends []Spend) ([]chia.CoinSpend, error) {
 		if err != nil {
 			return nil, err
 		}
-		total := big.NewInt(-s.ExtraDelta)
+		total := new(big.Int).Neg(big.NewInt(s.ExtraDelta))
+		tailMagic := big.NewInt(TailMagicAmount)
 		for _, c := range conds {
 			if c.Opcode != conditions.CreateCoinOp || len(c.Args) < 2 {
 				continue
 			}
-			if b, ok := c.Args[1].AtomBytes(); ok && len(b) == 1 && b[0] == 0x8f {
-				continue // the TAIL's magic -113
-			}
 			amount, ok := c.Args[1].AsBigInt()
 			if !ok {
 				return nil, fmt.Errorf("cat: coin %s: bad CREATE_COIN amount", s.Cat.Coin.ID())
+			}
+			if amount.Cmp(tailMagic) == 0 {
+				continue // the TAIL's magic -113
+			}
+			if amount.Sign() < 0 {
+				return nil, fmt.Errorf("cat: coin %s: negative CREATE_COIN amount %s", s.Cat.Coin.ID(), amount)
 			}
 			total.Add(total, amount)
 		}

@@ -162,23 +162,40 @@ type Status = string
 // replace, is kept and retried after each block: rpc.StatusPending, with
 // the reason as the error. Any other bundle is rejected with an *Error.
 func (s *Sim) PushTx(sb chia.SpendBundle) (Status, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	// the simulator keeps its own copy, which the caller cannot change
 	sb = cloneBundle(sb)
-	id := sb.ID()
-	if slices.ContainsFunc(s.mempool, func(it *item) bool { return it.id == id }) {
-		return rpc.StatusSuccess, nil
-	}
 	if len(sb.CoinSpends) == 0 {
 		return "", fail(InvalidSpendBundle)
 	}
 	if len(sb.CoinSpends) > MaxSpendsPerItem {
 		return "", fail(TooManySpends)
 	}
-	conds, err := Validate(sb, MaxTxCost, s.forks.Flags(s.height)|MempoolMode, s.net)
+	id := sb.ID()
+
+	s.mu.Lock()
+	if slices.ContainsFunc(s.mempool, func(it *item) bool { return it.id == id }) {
+		s.mu.Unlock()
+		return rpc.StatusSuccess, nil
+	}
+	flags := s.forks.Flags(s.height) | MempoolMode
+	net := s.net
+	s.mu.Unlock()
+
+	conds, err := Validate(sb, MaxTxCost, flags, net)
 	if err != nil {
 		return "", err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.ContainsFunc(s.mempool, func(it *item) bool { return it.id == id }) {
+		return rpc.StatusSuccess, nil
+	}
+	if curFlags := s.forks.Flags(s.height) | MempoolMode; curFlags != flags {
+		conds, err = Validate(sb, MaxTxCost, curFlags, s.net)
+		if err != nil {
+			return "", err
+		}
 	}
 	return s.addItem(sb, id, conds)
 }
