@@ -112,21 +112,39 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 	var msgs []message
 	var locks lockReader
 	var created []CoinInfo
-	var real []chia.CoinSpend
+	createdIDs := map[chia.Bytes32]bool{}
 	fee := new(big.Int)
 
 	for _, cs := range spends {
+		id := cs.Coin.ID()
+		if cs.PuzzleReveal.TreeHash() != cs.Coin.PuzzleHash {
+			return Explanation{}, fmt.Errorf("wallet: coin %s: puzzle reveal does not match puzzle hash", id)
+		}
 		if cs.Coin.ParentCoinInfo == (chia.Bytes32{}) {
+			// Offer request placeholders use a zero parent; their solution is
+			// often notarized payments rather than an outer puzzle solution, so
+			// running them may fail. If one does run and asks for a signature,
+			// reject it so it cannot hide behind Explain before signing.
+			if out, _, err := cs.PuzzleReveal.Run(cs.Solution, chia.MaxBlockCost); err == nil {
+				if conds, err := conditions.Parse(out); err == nil {
+					for _, c := range conds {
+						if c.Opcode.IsAggSig() {
+							return Explanation{}, fmt.Errorf("wallet: zero-parent spend %s requires a signature", id)
+						}
+					}
+				}
+			}
 			continue
 		}
-		real = append(real, cs)
-		id := cs.Coin.ID()
+		if spent[id] {
+			return Explanation{}, fmt.Errorf("wallet: duplicate spend of coin %s", id)
+		}
 		spent[id] = true
 		spentPH[cs.Coin.PuzzleHash] = true
 		e.Spent = append(e.Spent, Identify(cs))
 		fee.Add(fee, new(big.Int).SetUint64(cs.Coin.Amount))
 
-		out, _, err := cs.Conditions()
+		out, _, err := cs.PuzzleReveal.Run(cs.Solution, chia.MaxBlockCost)
 		if err != nil {
 			return Explanation{}, fmt.Errorf("wallet: running the puzzle of coin %s: %w", id, err)
 		}
@@ -134,7 +152,23 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 		if err != nil {
 			return Explanation{}, fmt.Errorf("wallet: coin %s: %w", id, err)
 		}
+
 		for _, c := range conds {
+			if c.Opcode.IsAggSig() {
+				pk, msg, ok := c.AsAggSig()
+				if !ok {
+					return Explanation{}, fmt.Errorf("wallet: coin %s has a malformed %s: %s", id, c.Opcode, c)
+				}
+				req := sign.Required{
+					PublicKey:  pk,
+					Message:    sign.FinalMessage(c.Opcode, msg, cs.Coin, net),
+					Opcode:     c.Opcode,
+					Coin:       cs.Coin,
+					RawMessage: msg,
+				}
+				e.Signatures = append(e.Signatures, Signature{Required: req, Mine: h != nil && h.HasKey(pk)})
+				continue
+			}
 			switch c.Opcode {
 			case conditions.CreateCoinOp:
 				cc, ok := c.AsCreateCoin()
@@ -142,11 +176,12 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 					continue // the TAIL's magic CREATE_COIN, or malformed
 				}
 				coin := chia.Coin{ParentCoinInfo: id, PuzzleHash: cc.PuzzleHash, Amount: cc.Amount}
-				info, err := Classify(cs, coin)
-				if err != nil {
-					return Explanation{}, err
+				cid := coin.ID()
+				if createdIDs[cid] {
+					return Explanation{}, fmt.Errorf("wallet: duplicate created coin %s", cid)
 				}
-				created = append(created, info)
+				createdIDs[cid] = true
+				created = append(created, classifyCreated(cs, coin))
 				fee.Sub(fee, new(big.Int).SetUint64(cc.Amount))
 			case conditions.CreateCoinAnnouncementOp, conditions.CreatePuzzleAnnouncementOp:
 				if len(c.Args) == 0 {
@@ -198,10 +233,8 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 	}
 
 	// leave out ephemeral coins
-	createdIDs := map[chia.Bytes32]bool{}
 	for _, info := range created {
 		id := info.Coin.ID()
-		createdIDs[id] = true
 		if spent[id] {
 			e.Ephemeral = append(e.Ephemeral, info.Coin)
 		} else {
@@ -259,14 +292,6 @@ func Explain(spends []chia.CoinSpend, h Holder, net network.Network) (Explanatio
 	}
 	if e.Supply, err = sorted(supply); err != nil {
 		return Explanation{}, err
-	}
-
-	reqs, err := sign.RequiredSignatures(real, net)
-	if err != nil {
-		return Explanation{}, err
-	}
-	for _, r := range reqs {
-		e.Signatures = append(e.Signatures, Signature{Required: r, Mine: h != nil && h.HasKey(r.PublicKey)})
 	}
 	return e, nil
 }

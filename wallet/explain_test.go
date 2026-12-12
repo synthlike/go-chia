@@ -193,3 +193,55 @@ func TestExplainOffer(t *testing.T) {
 		t.Fatalf("the trade: %s, %v", status, err)
 	}
 }
+
+func TestExplainSecurity(t *testing.T) {
+	master, err := bls.KeyGen(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := FromMaster(master)
+	net := sim.New().Network()
+	puz := chia.Int(1) // identity puzzle: returns its solution as conditions
+	ph := puz.TreeHash()
+
+	// 1. Mismatched PuzzleReveal.TreeHash() != Coin.PuzzleHash.
+	badReveal := chia.CoinSpend{
+		Coin:         chia.Coin{ParentCoinInfo: chia.Bytes32{1}, PuzzleHash: chia.Bytes32{2}, Amount: 100},
+		PuzzleReveal: puz,
+		Solution:     chia.Nil,
+	}
+	if _, err := Explain([]chia.CoinSpend{badReveal}, alice, net); err == nil {
+		t.Error("Explain accepted mismatched puzzle reveal")
+	}
+
+	// 2. Zero-parent spend asking for AGG_SIG_UNSAFE.
+	zeroParentSig := chia.CoinSpend{
+		Coin:         chia.Coin{ParentCoinInfo: chia.Bytes32{}, PuzzleHash: ph, Amount: 0},
+		PuzzleReveal: puz,
+		Solution:     chia.List(conditions.AggSigUnsafe(alice.Key(0).PublicKey, []byte("drain")).Program()),
+	}
+	if _, err := Explain([]chia.CoinSpend{zeroParentSig}, alice, net); err == nil {
+		t.Error("Explain accepted zero-parent spend requiring a signature")
+	}
+
+	// 3. Duplicate spent coin.
+	cs := chia.CoinSpend{
+		Coin:         chia.Coin{ParentCoinInfo: chia.Bytes32{1}, PuzzleHash: ph, Amount: 100},
+		PuzzleReveal: puz,
+		Solution:     chia.List(conditions.CreateCoin(alice.Key(0).PuzzleHash, 100).Program()),
+	}
+	if _, err := Explain([]chia.CoinSpend{cs, cs}, alice, net); err == nil {
+		t.Error("Explain accepted duplicate spent coin")
+	}
+
+	// 4. Duplicate created coin.
+	cc := conditions.CreateCoin(alice.Key(0).PuzzleHash, 50).Program()
+	dupCreate := chia.CoinSpend{
+		Coin:         chia.Coin{ParentCoinInfo: chia.Bytes32{1}, PuzzleHash: ph, Amount: 100},
+		PuzzleReveal: puz,
+		Solution:     chia.List(cc, cc),
+	}
+	if _, err := Explain([]chia.CoinSpend{dupCreate}, alice, net); err == nil {
+		t.Error("Explain accepted duplicate created coin")
+	}
+}

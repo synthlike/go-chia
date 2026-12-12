@@ -53,7 +53,11 @@ func Discover(ctx context.Context, src CoinSource, k *Keys, gap uint32) (uint32,
 		for _, r := range records {
 			mark(r.Coin.PuzzleHash)
 		}
-		for _, ph := range phs {
+		for i := len(phs) - 1; i >= 0; i-- {
+			ph := phs[i]
+			if key, ok := k.Lookup(ph); ok && key.Index+1 <= used {
+				continue
+			}
 			records, err := src.CoinRecordsByHint(ctx, ph, q)
 			if err != nil {
 				return 0, err

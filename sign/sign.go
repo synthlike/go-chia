@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/synthlike/go-chia/bls"
 	"github.com/synthlike/go-chia/chia"
@@ -32,12 +33,15 @@ type Required struct {
 	RawMessage []byte
 }
 
-// RequiredSignatures runs each spend's puzzle and lists the signatures
-// its AGG_SIG_* conditions require on network net.
+// RequiredSignatures checks each spend's puzzle hash, runs its puzzle, and
+// lists the signatures its AGG_SIG_* conditions require on network net.
 func RequiredSignatures(spends []chia.CoinSpend, net network.Network) ([]Required, error) {
 	var reqs []Required
 	for _, cs := range spends {
-		out, _, err := cs.Conditions()
+		if cs.PuzzleReveal.TreeHash() != cs.Coin.PuzzleHash {
+			return nil, fmt.Errorf("sign: coin %s: puzzle reveal does not match puzzle hash", cs.Coin.ID())
+		}
+		out, _, err := cs.PuzzleReveal.Run(cs.Solution, chia.MaxBlockCost)
 		if err != nil {
 			return nil, fmt.Errorf("sign: running the puzzle of coin %s: %w", cs.Coin.ID(), err)
 		}
@@ -114,7 +118,12 @@ func NewKeySigner(keys ...bls.SecretKey) *KeySigner {
 }
 
 // Add adds a key.
-func (s *KeySigner) Add(sk bls.SecretKey) { s.keys[sk.PublicKey().Bytes()] = sk }
+func (s *KeySigner) Add(sk bls.SecretKey) {
+	if s.keys == nil {
+		s.keys = map[[48]byte]bls.SecretKey{}
+	}
+	s.keys[sk.PublicKey().Bytes()] = sk
+}
 
 // MissingKeyError is the error of a Signer that does not have a key.
 type MissingKeyError struct{ PublicKey bls.PublicKey }
@@ -124,9 +133,12 @@ func (e *MissingKeyError) Error() string {
 }
 
 // Sign signs each requirement with the key for its public key.
-func (s *KeySigner) Sign(_ context.Context, reqs []Required) ([]bls.Signature, error) {
+func (s *KeySigner) Sign(ctx context.Context, reqs []Required) ([]bls.Signature, error) {
 	sigs := make([]bls.Signature, len(reqs))
 	for i, r := range reqs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		sk, ok := s.keys[r.PublicKey.Bytes()]
 		if !ok {
 			return nil, &MissingKeyError{r.PublicKey}
@@ -150,11 +162,11 @@ func SpendBundle(ctx context.Context, spends []chia.CoinSpend, net network.Netwo
 	if len(sigs) != len(reqs) {
 		return chia.SpendBundle{}, fmt.Errorf("sign: signer gave %d signatures for %d requirements", len(sigs), len(reqs))
 	}
-	sb := chia.SpendBundle{CoinSpends: spends, AggregatedSignature: bls.Aggregate(sigs...)}
-	if err := Verify(sb, net); err != nil {
+	agg := bls.Aggregate(sigs...)
+	if err := verifyRequirements(reqs, agg); err != nil {
 		return chia.SpendBundle{}, err
 	}
-	return sb, nil
+	return chia.SpendBundle{CoinSpends: slices.Clone(spends), AggregatedSignature: agg}, nil
 }
 
 // ErrBadSignature is Verify's error for a signature that does not match.
@@ -167,12 +179,16 @@ func Verify(sb chia.SpendBundle, net network.Network) error {
 	if err != nil {
 		return err
 	}
+	return verifyRequirements(reqs, sb.AggregatedSignature)
+}
+
+func verifyRequirements(reqs []Required, sig bls.Signature) error {
 	pks := make([]bls.PublicKey, len(reqs))
 	msgs := make([][]byte, len(reqs))
 	for i, r := range reqs {
 		pks[i], msgs[i] = r.PublicKey, r.Message
 	}
-	if !bls.AggregateVerify(pks, msgs, sb.AggregatedSignature) {
+	if !bls.AggregateVerify(pks, msgs, sig) {
 		return ErrBadSignature
 	}
 	return nil

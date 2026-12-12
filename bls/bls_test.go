@@ -3,8 +3,10 @@ package bls
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
@@ -105,6 +107,18 @@ func TestInfinity(t *testing.T) {
 	if _, err := SignatureFromHex(v.InfinitySig); err != nil {
 		t.Error(err)
 	}
+	var infPK PublicKey
+	if Verify(infPK, []byte("msg"), zero) {
+		t.Error("Verify accepted infinity public key")
+	}
+	sk, err := SecretKeyFromBytes(unhex(t, v.Keys[0].SK))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := Sign(sk, []byte("a"))
+	if AggregateVerify([]PublicKey{sk.PublicKey(), infPK}, [][]byte{[]byte("a"), []byte("b")}, sig) {
+		t.Error("AggregateVerify accepted infinity public key in aggregate")
+	}
 }
 
 func TestBadInput(t *testing.T) {
@@ -129,6 +143,15 @@ func TestBadInput(t *testing.T) {
 	neg := SecretKeyFromInt(big.NewInt(-1))
 	if !neg.Add(SecretKeyFromInt(big.NewInt(1))).Equal(SecretKey{}) {
 		t.Error("SecretKeyFromInt(-1) + 1 != 0")
+	}
+	if !SecretKeyFromInt(nil).Equal(SecretKey{}) {
+		t.Error("SecretKeyFromInt(nil) != 0")
+	}
+	if s := fmt.Sprintf("%v %#v", sk, sk); strings.Contains(s, "5") || !strings.Contains(s, "REDACTED") {
+		t.Errorf("SecretKey formatting leaked or did not redact: %q", s)
+	}
+	if _, err := PublicKeyFromHex("0x0X" + load(t).Keys[0].PK); err == nil {
+		t.Error("double 0x0X prefix accepted")
 	}
 }
 

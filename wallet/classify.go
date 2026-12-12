@@ -95,36 +95,38 @@ func Classify(parent chia.CoinSpend, coin chia.Coin) (CoinInfo, error) {
 	if err := creates(parent, coin); err != nil {
 		return CoinInfo{}, err
 	}
+	return classifyCreated(parent, coin), nil
+}
+
+func classifyCreated(parent chia.CoinSpend, coin chia.Coin) CoinInfo {
 	info := CoinInfo{Coin: coin, Kind: KindXCH, Owner: coin.PuzzleHash}
 	puzzle := parent.PuzzleReveal
 
 	if parent.Coin.PuzzleHash == puzzles.SingletonLauncherHash {
-		return CoinInfo{Coin: coin, Kind: KindSingleton, ID: parent.Coin.ID()}, nil
+		return CoinInfo{Coin: coin, Kind: KindSingleton, ID: parent.Coin.ID()}
 	}
 	if _, _, ok := cat.Parse(puzzle); ok {
-		c, err := cat.FromParentSpend(parent, coin)
-		if err != nil {
-			return CoinInfo{}, err
+		if c, err := cat.FromParentSpend(parent, coin); err == nil {
+			info = CoinInfo{Coin: coin, Kind: KindCAT, ID: c.AssetID, Owner: c.InnerPuzzleHash, CAT: &c}
 		}
-		info = CoinInfo{Coin: coin, Kind: KindCAT, ID: c.AssetID, Owner: c.InnerPuzzleHash, CAT: &c}
 	} else if _, _, ok := nft.Parse(puzzle); ok {
 		if n, err := nft.FromParentSpend(parent, coin); err == nil {
-			return CoinInfo{Coin: coin, Kind: KindNFT, ID: n.LauncherID, Owner: n.P2PuzzleHash, NFT: &n}, nil
+			return CoinInfo{Coin: coin, Kind: KindNFT, ID: n.LauncherID, Owner: n.P2PuzzleHash, NFT: &n}
 		}
 	} else if _, _, ok := did.Parse(puzzle); ok {
 		if d, err := did.FromParentSpend(parent, coin); err == nil {
-			return CoinInfo{Coin: coin, Kind: KindDID, ID: d.LauncherID, Owner: d.P2PuzzleHash, DID: &d}, nil
+			return CoinInfo{Coin: coin, Kind: KindDID, ID: d.LauncherID, Owner: d.P2PuzzleHash, DID: &d}
 		}
 	} else if _, _, ok := singleton.Parse(puzzle); ok {
 		if s, err := singleton.Next(parent, chia.Bytes32{}); err == nil && s.Coin == coin {
-			return CoinInfo{Coin: coin, Kind: KindSingleton, ID: s.LauncherID, Owner: s.InnerPuzzleHash, Singleton: &s}, nil
+			return CoinInfo{Coin: coin, Kind: KindSingleton, ID: s.LauncherID, Owner: s.InnerPuzzleHash, Singleton: &s}
 		}
 	}
 	// an XCH coin or a CAT, perhaps locked by a clawback
 	if c, err := clawback.FromParentSpend(parent, coin); err == nil {
 		info.Clawback = &c
 	}
-	return info, nil
+	return info
 }
 
 // creates reports an error unless parent's spend creates coin.
@@ -132,7 +134,10 @@ func creates(parent chia.CoinSpend, coin chia.Coin) error {
 	if coin.ParentCoinInfo != parent.Coin.ID() {
 		return fmt.Errorf("wallet: coin %s is not a child of coin %s", coin.ID(), parent.Coin.ID())
 	}
-	out, _, err := parent.Conditions()
+	if parent.PuzzleReveal.TreeHash() != parent.Coin.PuzzleHash {
+		return fmt.Errorf("wallet: parent coin %s: puzzle reveal does not match puzzle hash", parent.Coin.ID())
+	}
+	out, _, err := parent.PuzzleReveal.Run(parent.Solution, chia.MaxBlockCost)
 	if err != nil {
 		return fmt.Errorf("wallet: running the parent's puzzle: %w", err)
 	}

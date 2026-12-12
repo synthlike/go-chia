@@ -36,11 +36,20 @@ func SecretKeyFromBytes(b []byte) (SecretKey, error) {
 }
 
 // SecretKeyFromInt is n modulo the group order, as a private key.
+// A nil n returns the zero key.
 func SecretKeyFromInt(n *big.Int) SecretKey {
 	var sk SecretKey
-	sk.s.Mod(n, fr.Modulus())
+	if n != nil {
+		sk.s.Mod(n, fr.Modulus())
+	}
 	return sk
 }
+
+// String redacts the secret key so formatting it does not leak key material.
+func (sk SecretKey) String() string { return "bls.SecretKey{REDACTED}" }
+
+// GoString redacts the secret key so %#v formatting does not leak key material.
+func (sk SecretKey) GoString() string { return "bls.SecretKey{REDACTED}" }
 
 // Bytes is the key in 32 bytes, big-endian.
 func (sk SecretKey) Bytes() [32]byte {
@@ -217,9 +226,14 @@ func AggregateVerify(pks []PublicKey, msgs [][]byte, sig Signature) bool {
 	_, _, g1, _ := bls12381.Generators()
 	var negG1 bls12381.G1Affine
 	negG1.Neg(&g1)
-	P := []bls12381.G1Affine{negG1}
-	Q := []bls12381.G2Affine{sig.p}
+	P := make([]bls12381.G1Affine, 1, len(pks)+1)
+	Q := make([]bls12381.G2Affine, 1, len(pks)+1)
+	P[0] = negG1
+	Q[0] = sig.p
 	for i, pk := range pks {
+		if pk.p.IsInfinity() {
+			return false
+		}
 		P = append(P, pk.p)
 		Q = append(Q, hashToG2(pk, msgs[i]))
 	}
@@ -228,7 +242,9 @@ func AggregateVerify(pks []PublicKey, msgs [][]byte, sig Signature) bool {
 }
 
 func decodeHex(s string) ([]byte, error) {
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		s = s[2:]
+	}
 	b, err := hex.DecodeString(s)
 	if err != nil {
 		return nil, fmt.Errorf("bls: bad hex: %w", err)
